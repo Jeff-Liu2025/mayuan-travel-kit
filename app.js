@@ -3,6 +3,16 @@
 
   const STORAGE_KEY = "mayuan-travel-kit:v1";
   const TOTAL = 571;
+  const FONT_OPTIONS = [
+    ["small", "小"],
+    ["medium", "标准"],
+    ["large", "大"],
+    ["xlarge", "特大"],
+  ];
+  const FONT_LABELS = Object.fromEntries(FONT_OPTIONS);
+  const FONT_VALUES = new Set(FONT_OPTIONS.map(([value]) => value));
+  const TYPE_PRIOR = { single: 0.25, multiple: 0.12, judge: 0.46, fill: 0.08 };
+  const TYPE_LABELS = { single: "单项选择题", multiple: "多项选择题", judge: "判断题", fill: "填空题" };
   const app = document.getElementById("app");
   const toastEl = document.getElementById("toast");
 
@@ -39,6 +49,7 @@
     favorites: [],
     lastIndex: 1,
     installDismissed: false,
+    fontSize: "medium",
   });
 
   function loadState() {
@@ -50,6 +61,7 @@
         ...parsed,
         records: parsed.records && typeof parsed.records === "object" ? parsed.records : {},
         favorites: Array.isArray(parsed.favorites) ? parsed.favorites.filter(Number.isInteger) : [],
+      fontSize: FONT_VALUES.has(parsed.fontSize) ? parsed.fontSize : "medium",
       };
     } catch (_) {
       return defaultState();
@@ -63,7 +75,13 @@
     sheetOpen: false,
     searchQuery: "",
     installPrompt: null,
+    predictionOpen: false,
+    fontOpen: false,
   };
+
+  function applyPreferences() {
+    document.documentElement.dataset.readingSize = FONT_VALUES.has(state.fontSize) ? state.fontSize : "medium";
+  }
 
   function saveState() {
     try {
@@ -109,6 +127,78 @@
       if (r.lastCorrect === false) wrongCount++;
     }
     return { answered, mastered, attempts, wrongCount, accuracy: fmtPercent(correctAttempts, attempts), byType };
+  }
+
+  function prediction() {
+    const perType = {};
+    for (const type of Object.keys(TYPE_LABELS)) perType[type] = { sum: 0, total: 0, answered: 0, mastered: 0 };
+    let probabilitySum = 0;
+    let varianceSum = 0;
+    let coverageSum = 0;
+    for (const q of questions) {
+      const r = state.records[q.index];
+      let p = TYPE_PRIOR[q.type];
+      if (r?.attempts > 0) {
+        coverageSum++;
+        if (r.everCorrect) {
+          if (r.firstCorrect === true) p = 0.90;
+          else if (r.firstCorrect === false) p = r.lastCorrect ? 0.78 : 0.68;
+          else if ((r.wrong || 0) === 0 && (r.correct || 0) > 0) p = 0.88;
+          else p = r.lastCorrect ? 0.76 : 0.66;
+          if (r.attempts > 3 && r.lastCorrect === false) p -= 0.06;
+        } else {
+          p = r.attempts >= 2 ? 0.18 : 0.22;
+        }
+      }
+      probabilitySum += p;
+      varianceSum += p * (1 - p);
+      const bucket = perType[q.type];
+      bucket.sum += p;
+      bucket.total++;
+      if (r?.attempts > 0) {
+        bucket.answered++;
+        if (r.everCorrect) bucket.mastered++;
+      }
+    }
+    const coverage = coverageSum / TOTAL;
+    const score = Math.round((probabilitySum / TOTAL) * 100);
+    const margin = Math.round(7 + 18 * (1 - coverage));
+    const low = Math.max(0, score - margin);
+    const high = Math.min(100, score + margin);
+    let confidence = "初步估算";
+    let confidenceNote = "样本还少，波动会比较大";
+    if (coverage >= 0.85) {
+      confidence = "高可信";
+      confidenceNote = "已覆盖几乎全部题库";
+    } else if (coverage >= 0.55) {
+      confidence = "较可靠";
+      confidenceNote = "大部分题库已有作答记录";
+    } else if (coverage >= 0.2) {
+      confidence = "参考估算";
+      confidenceNote = "趋势渐清晰，继续扩大覆盖面";
+    }
+    const breakdown = Object.keys(TYPE_LABELS).map(type => ({
+      type,
+      label: TYPE_LABELS[type],
+      ...perType[type],
+      rate: Math.round((perType[type].sum / perType[type].total) * 100),
+    }));
+    const weakest = [...breakdown].sort((a, b) => a.rate - b.rate || (a.answered / a.total) - (b.answered / b.total))[0];
+    return {
+      unlocked: coverageSum >= 10,
+      remaining: Math.max(0, 10 - coverageSum),
+      answered: coverageSum,
+      coverage,
+      coveragePct: Math.round(coverage * 100),
+      score,
+      low,
+      high,
+      margin,
+      confidence,
+      confidenceNote,
+      breakdown,
+      weakest,
+    };
   }
 
   function wrongIndices() {
@@ -190,11 +280,14 @@
       indices: [...indices],
       pos: safePos,
       review: mode === "review",
+      scrollToTop: true,
       ...emptyAttempt(),
       fillValues: q.type === "fill" ? Array(q.blanks).fill("") : [],
     };
     ui.view = "practice";
     ui.sheetOpen = false;
+    ui.predictionOpen = false;
+    ui.fontOpen = false;
     window.scrollTo(0, 0);
     render();
   }
@@ -236,6 +329,7 @@
     }
     s.pos = next;
     resetAttemptForCurrent();
+    s.scrollToTop = true;
     ui.sheetOpen = false;
     window.scrollTo(0, 0);
     render();
@@ -246,6 +340,7 @@
     if (!s || pos < 0 || pos >= s.indices.length) return;
     s.pos = pos;
     resetAttemptForCurrent();
+    s.scrollToTop = true;
     ui.sheetOpen = false;
     window.scrollTo(0, 0);
     render();
@@ -255,6 +350,8 @@
     ui.view = "home";
     ui.session = null;
     ui.sheetOpen = false;
+    ui.fontOpen = false;
+    ui.predictionOpen = false;
     window.scrollTo(0, 0);
     render();
   }
@@ -262,8 +359,9 @@
   function render() {
     if (!bank) return;
     if (ui.view === "practice" && ui.session) {
+      const previousScroll = document.querySelector(".practice-content")?.scrollTop || 0;
       app.innerHTML = renderPractice();
-      afterPracticeRender();
+      afterPracticeRender(previousScroll);
     } else {
       app.innerHTML = renderHome();
       bindSearchInput();
@@ -284,6 +382,7 @@
 
   function renderHome() {
     const st = stats();
+    const pred = prediction();
     const next = nextUnanswered(state.lastIndex || 1);
     const pct = Math.round((st.answered / TOTAL) * 100);
     const favoriteCount = favoriteIndices().length;
@@ -333,6 +432,17 @@
               <span class="round-arrow">${ICON.arrowRight}</span>
             </button>
 
+            <button class="forecast-card ${pred.unlocked ? "is-ready" : "is-locked"}" data-action="open-prediction">
+              <span class="forecast-top">
+                <span class="forecast-title"><span class="forecast-icon">≈</span><span><small>EXAM FORECAST</small><strong>考试得分预测</strong></span></span>
+                <span class="forecast-open">${pred.unlocked ? "查看报告" : "查看进度"} ${ICON.chevronRight}</span>
+              </span>
+              ${pred.unlocked
+                ? `<span class="forecast-result"><span class="forecast-score">${pred.score}<small>分</small></span><span class="forecast-copy"><strong>可能落在 ${pred.low}–${pred.high} 分</strong><small>${pred.confidence} · ${pred.confidenceNote}</small></span></span>`
+                : `<span class="forecast-locked"><span><strong>再做 ${pred.remaining} 题，解锁你的预测分</strong><small>已记录 ${pred.answered} / 10 题样本</small></span><span class="forecast-progress"><i style="width:${Math.min(100, pred.answered * 10)}%"></i></span></span>`}
+              <span class="forecast-foot"><span>按刷题覆盖率和掌握程度动态估算</span><span>仅供参考</span></span>
+            </button>
+
             <div class="section-head"><h2>换个刷法</h2><span>进度只保存在这台手机</span></div>
             <div class="quick-grid">
               <button class="quick-btn" data-nav="random"><span class="quick-icon gold">${ICON.shuffle}</span><strong>随机练习</strong><small>打乱顺序</small></button>
@@ -354,6 +464,11 @@
               }).join("")}
             </div>
 
+            <div class="pref-card">
+              <div class="pref-title"><span class="pref-icon">Aa</span><div><strong>刷题字体</strong><small>当前：${FONT_LABELS[state.fontSize]} · 实时生效</small></div></div>
+              <div class="font-segment" role="group" aria-label="刷题字体大小">${FONT_OPTIONS.map(([value, label]) => `<button class="${state.fontSize === value ? "active" : ""}" data-set-font="${value}" aria-pressed="${state.fontSize === value}">${label}</button>`).join("")}</div>
+            </div>
+
             <div class="section-head"><h2>搜一个知识点</h2><span>题干、选项都能搜</span></div>
             <div class="search-box">
               ${ICON.search}
@@ -370,7 +485,59 @@
           </div>
         </main>
         ${bottomNav("home")}
+        ${ui.predictionOpen ? renderPredictionSheet(pred) : ""}
       </div>`;
+  }
+
+  function renderPredictionSheet(pred) {
+    const mastered = pred.breakdown.reduce((sum, item) => sum + item.mastered, 0);
+    const weak = pred.weakest;
+    const weakLeft = weak.total - weak.answered;
+    return `<div class="sheet-overlay prediction-overlay" data-action="overlay-close">
+      <section class="sheet prediction-sheet" role="dialog" aria-modal="true" aria-label="考试得分预测">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head"><h2>考试得分预测</h2><button class="sheet-close" data-action="close-prediction" aria-label="关闭预测报告">×</button></div>
+        ${pred.unlocked ? `<div class="prediction-body">
+          <div class="pred-hero">
+            <div class="pred-number-wrap"><span>当前估算分</span><div class="pred-number">${pred.score}<small>/ 100</small></div></div>
+            <div class="pred-summary"><span class="pred-confidence">${pred.confidence}</span><strong>预计区间 ${pred.low}–${pred.high} 分</strong><p>${pred.confidenceNote}</p></div>
+          </div>
+          <div class="score-scale" aria-label="预测区间 ${pred.low} 到 ${pred.high} 分">
+            <span class="pass-mark" style="left:60%"><i>60 及格线</i></span>
+            <span class="score-range" style="left:${pred.low}%;width:${pred.high - pred.low}%"></span>
+            <span class="score-pin" style="left:${pred.score}%"></span>
+          </div>
+          <div class="scale-labels"><span>0</span><span>100</span></div>
+          <div class="pred-metrics">
+            <div><strong>${pred.coveragePct}%</strong><span>题库覆盖率</span></div>
+            <div><strong>${pred.answered}<small>/${TOTAL}</small></strong><span>已练过</span></div>
+            <div><strong>${mastered}<small>/${TOTAL}</small></strong><span>答对过</span></div>
+          </div>
+          <div class="pred-section-title"><h3>分题型估算</h3><span>估算正确率</span></div>
+          <div class="pred-breakdown">
+            ${pred.breakdown.map(item => `<div class="pred-row ${item.type}">
+              <div class="pred-row-head"><span><i class="type-dot ${item.type}"></i><b>${item.label}</b></span><strong>${item.rate}%</strong></div>
+              <div class="pred-row-bar"><i style="width:${item.rate}%"></i></div>
+              <div class="pred-row-foot"><span>已练 ${item.answered}/${item.total}</span><span>答对过 ${item.mastered} 题</span></div>
+            </div>`).join("")}
+          </div>
+          <div class="pred-tip">
+            <div><span>优先补强</span><strong>${weak.label}</strong></div>
+            <p>${weakLeft > 0 ? `还有 ${weakLeft} 题没练，先把覆盖补起来，提分通常最快。` : "已经全部练过，建议用错题本回看易错点，保持题感。"}</p>
+            <button class="btn btn-sm btn-gold" data-start-type="${weak.type}">去练${weak.label} ${ICON.arrowRight}</button>
+          </div>
+          <div class="pred-method"><strong>这个分数怎么来的？</strong><p>首次就答对按约 90% 掌握度估算；做错后订正掌握按 68%–78%；只答错按 18%–22%；未练题按各题型随机基线计入。练得越全，区间越窄。</p><small>这是根据本机刷题表现生成的参考估算，不是官方模考，也不保证最终考试成绩。</small></div>
+          <button class="btn btn-primary pred-go" data-action="resume">继续刷题 ${ICON.arrowRight}</button>
+        </div>` : `<div class="pred-locked-sheet">
+          <div class="pred-locked-orb">≈</div>
+          <h3>还差 ${pred.remaining} 题解锁预测</h3>
+          <p>至少完成 <b>10 道不同题目</b> 的练习，我们才能根据你的覆盖率和掌握程度给出一个相对有参考意义的分数区间。</p>
+          <div class="pred-unlock-track"><i style="width:${Math.min(100, pred.answered * 10)}%"></i></div>
+          <span>当前进度 ${pred.answered} / 10</span>
+          <button class="btn btn-primary" data-action="resume">开始刷题 ${ICON.arrowRight}</button>
+        </div>`}
+      </section>
+    </div>`;
   }
 
   function searchMatches(query) {
@@ -487,6 +654,22 @@
     </div>`;
   }
 
+  function renderFontSheet() {
+    return `<div class="sheet-overlay font-overlay" data-action="overlay-close">
+      <section class="sheet font-sheet" role="dialog" aria-modal="true" aria-label="刷题字体设置">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head"><h2>刷题字体</h2><button class="sheet-close" data-action="close-font" aria-label="关闭字体设置">×</button></div>
+        <p class="font-lead">只调整刷题时的题干、选项、填空和答案文字；首页与学习记录不受影响。</p>
+        <div class="font-preview"><span class="badge single">单选题</span><p>生产关系一定要适合生产力发展状况的规律。</p><div><i>A</i><span>生产力决定生产关系</span></div></div>
+        <div class="font-grid" role="group" aria-label="选择字体大小">
+          ${FONT_OPTIONS.map(([value, label]) => `<button class="${state.fontSize === value ? "active" : ""}" data-set-font="${value}" aria-pressed="${state.fontSize === value}"><span style="font-size:${{ small: 15, medium: 18, large: 21, xlarge: 24 }[value]}px">Aa</span><strong>${label}</strong></button>`).join("")}
+        </div>
+        <p class="font-current">当前：<b>${FONT_LABELS[state.fontSize]}</b>${state.fontSize === "xlarge" ? " · 答案较长时可在题卡内上下滑动" : " · 选好即可继续答题"}</p>
+        <button class="btn btn-primary" data-action="close-font">完成</button>
+      </section>
+    </div>`;
+  }
+
   function renderPractice() {
     const s = ui.session;
     const q = currentQuestion();
@@ -503,6 +686,11 @@
     const submitText = isMulti ? `提交答案${s.selected.length ? `（已选 ${s.selected.length} 项）` : ""}` : "提交答案";
     const canSubmit = isMulti ? s.selected.length > 0 : fillReady;
     const isLast = s.pos === s.indices.length - 1;
+    const contentLoad = (q.stem + q.options.map(option => option.text).join("")).replace(/\s/g, "").length;
+    const densityClass = [
+      contentLoad >= 180 ? "ultra-dense" : contentLoad >= 110 ? "dense" : "",
+      q.type === "multiple" && q.stem.length >= 180 ? "material-dense" : "",
+    ].filter(Boolean).join(" ");
     const mainFooter = revealed
       ? `<button class="btn btn-primary" data-action="next">${isLast ? (s.review ? "完成速览" : "完成练习") : "下一题"}${isLast ? "" : ` ${ICON.arrowRight}`}</button>`
       : `<button class="btn btn-ghost" data-action="open-sheet">${ICON.card}<span>答题卡 · ${s.pos + 1}/${s.indices.length}</span></button>`;
@@ -519,7 +707,10 @@
         <header class="practice-top">
           <button class="icon-btn" data-action="home" aria-label="返回首页">${ICON.chevronLeft}</button>
           <div class="practice-heading"><strong>${escapeHtml(modeBadge)}</strong><small>${s.indices.length === TOTAL ? "2026秋马原 · 571题" : `本轮共 ${s.indices.length} 题 · 官方答案`}</small></div>
-          <button class="icon-btn star ${starred ? "active" : ""}" data-action="toggle-star" aria-label="${starred ? "取消收藏" : "收藏这道题"}">${ICON.star}</button>
+          <div class="practice-actions">
+            <button class="icon-btn font-toggle" data-action="open-font" aria-label="调整刷题字体">Aa</button>
+            <button class="icon-btn star ${starred ? "active" : ""}" data-action="toggle-star" aria-label="${starred ? "取消收藏" : "收藏这道题"}">${ICON.star}</button>
+          </div>
         </header>
         <div class="progress-track" aria-label="练习进度"><i style="width:${progress}%"></i></div>
         <div class="practice-content">
@@ -528,7 +719,7 @@
             ${s.review ? `<span class="badge review">答案已展开</span>` : ""}
             <span class="q-origin">本轮 ${s.pos + 1}/${s.indices.length} · 原题库 #${q.index}</span>
           </div>
-          <article class="question-card" aria-label="第 ${s.pos + 1} 题">
+          <article class="question-card ${densityClass}" aria-label="第 ${s.pos + 1} 题">
             <h1 class="question-stem ${q.type === "judge" ? "judge-stem" : ""}">${plainStem}</h1>
             ${isFill ? renderFill(q, ans, s) : renderOptions(q, ans, s)}
             ${(isMulti || isFill) && !revealed ? `<div class="submit-wrap"><button class="btn btn-primary" data-action="submit" ${canSubmit ? "" : "disabled"}>${submitText}</button></div>` : ""}
@@ -541,15 +732,24 @@
           ${rightFooter}
         </footer>
         ${ui.sheetOpen ? renderSheet(s) : ""}
+        ${ui.fontOpen ? renderFontSheet() : ""}
       </main>
     </div>`;
   }
 
-  function afterPracticeRender() {
-    if (ui.session?.scrollToFeedback) {
-      ui.session.scrollToFeedback = false;
+  function afterPracticeRender(previousScroll = 0) {
+    const s = ui.session;
+    const content = document.querySelector(".practice-content");
+    if (s?.scrollToTop) {
+      s.scrollToTop = false;
+      if (content) content.scrollTop = 0;
+    } else if (content && previousScroll) {
+      content.scrollTop = previousScroll;
+    }
+    if (s?.scrollToFeedback) {
+      s.scrollToFeedback = false;
       requestAnimationFrame(() => {
-        document.querySelector(".feedback")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        document.querySelector(".feedback, .review-answer")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       });
     }
   }
@@ -586,8 +786,10 @@
 
     const values = q.type === "fill" ? [...s.fillValues] : [...s.selected];
     if (!s.saved) {
-      const r = state.records[q.index] || { attempts: 0, correct: 0, wrong: 0, everCorrect: false };
+      const r = state.records[q.index] || { attempts: 0, correct: 0, wrong: 0, everCorrect: false, firstCorrect: null };
+      const isFirstAttempt = !(r.attempts > 0);
       r.attempts = (r.attempts || 0) + 1;
+      if (isFirstAttempt) r.firstCorrect = correct;
       if (correct) {
         r.correct = (r.correct || 0) + 1;
         r.everCorrect = true;
@@ -706,6 +908,17 @@
       const pos = Math.max(0, matches.findIndex(q => q.index === index));
       return startSession("search", matches.map(q => q.index), pos, "搜索结果");
     }
+    const fontChoice = event.target.closest("[data-set-font]");
+    if (fontChoice) {
+      const size = fontChoice.dataset.setFont;
+      if (FONT_VALUES.has(size)) {
+        state.fontSize = size;
+        saveState();
+        applyPreferences();
+        render();
+      }
+      return;
+    }
     const actionEl = event.target.closest("[data-action]");
     if (!actionEl) return;
     const action = actionEl.dataset.action;
@@ -718,14 +931,34 @@
     if (action === "prev") return move(-1);
     if (action === "open-sheet") {
       ui.sheetOpen = true;
+      ui.fontOpen = false;
       return render();
     }
     if (action === "close-sheet") {
       ui.sheetOpen = false;
       return render();
     }
+    if (action === "open-prediction") {
+      ui.predictionOpen = true;
+      return render();
+    }
+    if (action === "close-prediction") {
+      ui.predictionOpen = false;
+      return render();
+    }
+    if (action === "open-font") {
+      ui.fontOpen = true;
+      ui.sheetOpen = false;
+      return render();
+    }
+    if (action === "close-font") {
+      ui.fontOpen = false;
+      return render();
+    }
     if (action === "overlay-close" && event.target.classList.contains("sheet-overlay")) {
       ui.sheetOpen = false;
+      ui.fontOpen = false;
+      ui.predictionOpen = false;
       return render();
     }
     if (action === "submit") return submitCurrent();
@@ -763,8 +996,10 @@
   }
 
   function handleKey(event) {
-    if (event.key === "Escape" && ui.sheetOpen) {
+    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen)) {
       ui.sheetOpen = false;
+      ui.fontOpen = false;
+      ui.predictionOpen = false;
       render();
     }
   }
@@ -808,5 +1043,6 @@
     window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(err => console.warn("离线缓存注册失败", err)));
   }
 
+  applyPreferences();
   boot();
 })();
