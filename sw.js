@@ -1,5 +1,5 @@
 /* Offline app shell for 马原 · 随身题库. Bump CACHE_VERSION when shipping assets. */
-const CACHE_VERSION = "mayuan-travel-kit-v1.0.2";
+const CACHE_VERSION = "mayuan-travel-kit-v1.0.3";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -22,11 +22,18 @@ self.addEventListener("install", event => {
 });
 
 self.addEventListener("activate", event => {
-  event.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(keys.filter(key => key !== CACHE_VERSION).map(key => caches.delete(key))))
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const replacingOldCache = keys.some(key => key.startsWith("mayuan-travel-kit-") && key !== CACHE_VERSION);
+    await Promise.all(keys.filter(key => key !== CACHE_VERSION).map(key => caches.delete(key)));
+    await self.clients.claim();
+    if (replacingOldCache) {
+      // Installed users were viewing the previous cached shell. Reload once so
+      // a fix reaches them on the first reopen instead of the second.
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      await Promise.all(windows.map(client => client.navigate(client.url).catch(() => {})));
+    }
+  })());
 });
 
 self.addEventListener("fetch", event => {
