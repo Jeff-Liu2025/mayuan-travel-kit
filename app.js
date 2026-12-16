@@ -3,6 +3,17 @@
 
   const STORAGE_KEY = "mayuan-travel-kit:v1";
   const TOTAL = 571;
+  const STATE_VERSION = 2;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const MINUTE_MS = 60 * 1000;
+  const REVIEW_INTERVALS = [10 * MINUTE_MS, DAY_MS, 3 * DAY_MS, 7 * DAY_MS, 14 * DAY_MS];
+  const REVIEW_LABELS = ["刚答错", "初步记住", "短期巩固", "长期巩固", "已掌握"];
+  const REASONS = ["概念不熟", "审题不清", "易混选项", "记忆偏差", "其他"];
+  const MOCK_PRESETS = [
+    { count: 20, minutes: 12, label: "快速热身" },
+    { count: 50, minutes: 30, label: "半程模考" },
+    { count: 100, minutes: 60, label: "全真模考" },
+  ];
   const FONT_OPTIONS = [
     ["small", "小"],
     ["medium", "标准"],
@@ -33,42 +44,96 @@
     check: svg('<path d="m5 12.5 4.3 4.2L19.2 6.8"/>'),
     download: svg('<path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4 17.2v2.3h16v-2.3"/>'),
     reset: svg('<path d="M4.5 10.5A7.5 7.5 0 1 1 6.2 17"/><path d="M4.5 5.8v4.7h4.7"/>'),
+    clock: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.2v5.2l3.3 1.9"/>'),
+    target: svg('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.6"/><circle cx="12" cy="12" r="1"/><path d="M12 1.8v3M12 19.2v3M1.8 12h3M19.2 12h3"/>'),
+    timer: svg('<circle cx="12" cy="13" r="7.8"/><path d="M12 9v4.2l2.7 1.6M9.2 2.8h5.6M12 2.8v2.4M18.4 6.2l1.6-1.6"/>'),
+    note: svg('<path d="M5 3.8h11.5L20 7.3v12.9H5z"/><path d="M8 9h7M8 12.5h7M8 16h4.5"/>'),
+    vibrate: svg('<rect x="8" y="4.5" width="8" height="15" rx="2"/><path d="M4.5 8.5v7M2 10.2v3.6M19.5 8.5v7M22 10.2v3.6"/>'),
+    sound: svg('<path d="M4 9.5h3.2L12 5.6v12.8l-4.8-3.9H4z"/><path d="M15.2 9a4.2 4.2 0 0 1 0 6M17.7 6.5a7.6 7.6 0 0 1 0 11"/>'),
   };
 
   let bank = null;
   let official = null;
   let questions = [];
   let byIndex = new Map();
+  let topicBank = null;
+  let questionTopics = new Map();
   let searchCache = new Map();
   let toastTimer = null;
-  let lastFocus = null;
+  let mockTimerHandle = null;
+  let migratedState = false;
+  let audioContext = null;
 
   const defaultState = () => ({
-    version: 1,
+    version: STATE_VERSION,
     records: {},
     favorites: [],
     lastIndex: 1,
     installDismissed: false,
     fontSize: "medium",
+    feedback: { haptics: true, sounds: false },
+    notes: {},
+    mockHistory: [],
+    activeMock: null,
+    lastMockReport: null,
   });
 
   function loadState() {
     try {
       const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
       if (!parsed || typeof parsed !== "object") return defaultState();
-      return {
+      const base = {
         ...defaultState(),
         ...parsed,
         records: parsed.records && typeof parsed.records === "object" ? parsed.records : {},
         favorites: Array.isArray(parsed.favorites) ? parsed.favorites.filter(Number.isInteger) : [],
-      fontSize: FONT_VALUES.has(parsed.fontSize) ? parsed.fontSize : "medium",
+        fontSize: FONT_VALUES.has(parsed.fontSize) ? parsed.fontSize : "medium",
+        feedback: {
+          haptics: parsed.feedback?.haptics !== false,
+          sounds: parsed.feedback?.sounds === true,
+        },
+        notes: parsed.notes && typeof parsed.notes === "object" ? parsed.notes : {},
+        mockHistory: Array.isArray(parsed.mockHistory) ? parsed.mockHistory.slice(-10) : [],
+        activeMock: parsed.activeMock && typeof parsed.activeMock === "object" ? parsed.activeMock : null,
+        lastMockReport: parsed.lastMockReport && typeof parsed.lastMockReport === "object" ? parsed.lastMockReport : null,
       };
+      if ((parsed.version || 1) < STATE_VERSION) migratedState = true;
+      base.version = STATE_VERSION;
+      for (const [key, record] of Object.entries(base.records)) {
+        if (!record || typeof record !== "object" || !(record.attempts > 0)) continue;
+        if (!record.review || !Number.isFinite(record.review.dueAt)) {
+          const at = Date.parse(record.lastAt) || Date.now();
+          const stage = record.lastCorrect === false ? 0 : 1;
+          record.review = {
+            stage,
+            dueAt: at + REVIEW_INTERVALS[stage],
+            updatedAt: at,
+            lapses: record.lastCorrect === false ? Math.max(1, record.wrong || 1) : record.wrong || 0,
+          };
+        } else {
+          record.review.stage = Math.max(0, Math.min(4, Number(record.review.stage) || 0));
+          record.review.dueAt = Number(record.review.dueAt);
+          record.review.lapses = Number(record.review.lapses) || 0;
+        }
+        base.records[key] = record;
+      }
+      for (const [key, note] of Object.entries(base.notes)) {
+        if (!note || typeof note !== "object") {
+          delete base.notes[key];
+          continue;
+        }
+        note.reason = REASONS.includes(note.reason) ? note.reason : "";
+        note.text = typeof note.text === "string" ? note.text.slice(0, 200) : "";
+        if (!note.reason && !note.text) delete base.notes[key];
+      }
+      return base;
     } catch (_) {
       return defaultState();
     }
   }
 
   let state = loadState();
+  if (migratedState) saveState();
   const ui = {
     view: "home",
     session: null,
@@ -77,10 +142,65 @@
     installPrompt: null,
     predictionOpen: false,
     fontOpen: false,
+    sprintSetupOpen: false,
+    mockSetupOpen: false,
+    mockSheetOpen: false,
+    wrongFilter: "all",
+    reasonFilterOpen: false,
   };
 
   function applyPreferences() {
     document.documentElement.dataset.readingSize = FONT_VALUES.has(state.fontSize) ? state.fontSize : "medium";
+  }
+
+  function tone(ctx, frequency, startAt, duration, type = "sine", peak = 0.075) {
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(frequency, startAt);
+    gain.gain.setValueAtTime(0.0001, startAt);
+    gain.gain.exponentialRampToValueAtTime(peak, startAt + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+    oscillator.connect(gain);
+    gain.connect(ctx.destination);
+    oscillator.start(startAt);
+    oscillator.stop(startAt + duration + 0.02);
+  }
+
+  function playFeedbackSound(correct) {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return false;
+    try {
+      if (!audioContext) audioContext = new AudioCtor();
+      if (audioContext.state === "suspended") audioContext.resume().catch(() => {});
+      const now = audioContext.currentTime + 0.01;
+      if (correct) {
+        tone(audioContext, 659.25, now, 0.11, "sine", 0.065);
+        tone(audioContext, 880, now + 0.095, 0.17, "sine", 0.075);
+      } else {
+        tone(audioContext, 311.13, now, 0.15, "triangle", 0.07);
+        tone(audioContext, 233.08, now + 0.14, 0.2, "triangle", 0.065);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function triggerAnswerFeedback(correct, manual = false) {
+    let delivered = false;
+    if (state.feedback.haptics && typeof navigator.vibrate === "function") {
+      try {
+        navigator.vibrate(correct ? [24] : [36, 55, 36]);
+        delivered = true;
+      } catch (_) {}
+    }
+    if (state.feedback.sounds && playFeedbackSound(correct)) delivered = true;
+    if (manual && !delivered) {
+      if (!state.feedback.haptics && !state.feedback.sounds) toast("请先开启振动或音效");
+      else if (state.feedback.haptics && typeof navigator.vibrate !== "function") toast("这个浏览器不支持振动，可以开启音效试试");
+      else toast("当前设备暂时无法播放反馈");
+    }
   }
 
   function saveState() {
@@ -112,6 +232,92 @@
     return denominator ? Math.round((numerator / denominator) * 100) : 0;
   }
 
+  function endOfLocalDay(timestamp = Date.now()) {
+    const d = new Date(timestamp);
+    d.setHours(23, 59, 59, 999);
+    return d.getTime();
+  }
+
+  function formatClock(totalSeconds) {
+    const s = Math.max(0, Math.floor(totalSeconds));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  }
+
+  function formatSpan(ms) {
+    if (ms <= 0) return "现在";
+    if (ms < 60 * MINUTE_MS) return `${Math.max(1, Math.ceil(ms / MINUTE_MS))} 分钟后`;
+    if (ms < DAY_MS) return `${Math.max(1, Math.round(ms / (60 * MINUTE_MS)))} 小时后`;
+    return `${Math.max(1, Math.round(ms / DAY_MS))} 天后`;
+  }
+
+  function updateReview(record, correct, at = Date.now()) {
+    const old = record.review || { stage: correct ? 0 : 0, lapses: 0 };
+    let stage;
+    if (correct) {
+      stage = Math.min(4, (record.review ? old.stage : 0) + 1);
+    } else {
+      stage = 0;
+    }
+    record.review = {
+      stage,
+      dueAt: at + REVIEW_INTERVALS[stage],
+      updatedAt: at,
+      lapses: (old.lapses || 0) + (correct ? 0 : 1),
+    };
+  }
+
+  function recordAnswer(index, values, correct, at = Date.now()) {
+    const q = byIndex.get(index);
+    const r = state.records[index] || { attempts: 0, correct: 0, wrong: 0, everCorrect: false, firstCorrect: null };
+    const isFirstAttempt = !(r.attempts > 0);
+    r.attempts = (r.attempts || 0) + 1;
+    if (isFirstAttempt) r.firstCorrect = correct;
+    if (correct) {
+      r.correct = (r.correct || 0) + 1;
+      r.everCorrect = true;
+    } else {
+      r.wrong = (r.wrong || 0) + 1;
+    }
+    r.lastCorrect = correct;
+    r.lastAnswer = displayUserAnswer(q, values);
+    r.lastAt = new Date(at).toISOString();
+    updateReview(r, correct, at);
+    state.records[index] = r;
+    state.lastIndex = index;
+    return r;
+  }
+
+  function ensureNote(index) {
+    if (!state.notes[index]) state.notes[index] = { reason: "", text: "", updatedAt: null };
+    return state.notes[index];
+  }
+
+  function reviewDueList(now = Date.now()) {
+    const cutoff = endOfLocalDay(now);
+    return questions
+      .filter(q => {
+        const r = state.records[q.index];
+        return r?.attempts > 0 && r.review && r.review.dueAt <= cutoff;
+      })
+      .sort((a, b) => {
+        const ra = state.records[a.index].review;
+        const rb = state.records[b.index].review;
+        return (ra.stage === 0 ? 0 : 1) - (rb.stage === 0 ? 0 : 1) || rb.lapses - ra.lapses || ra.dueAt - rb.dueAt;
+      })
+      .map(q => q.index);
+  }
+
+  function topicOf(index) {
+    return questionTopics.get(index) || "intro";
+  }
+
+  function topicMetaOf(id) {
+    return topicBank?.topics.find(topic => topic.id === id) || { id, label: "未分类", short: "未分类", color: "#807b72" };
+  }
+
   function stats() {
     let answered = 0, mastered = 0, correctAttempts = 0, attempts = 0, wrongCount = 0;
     const byType = { single: { answered: 0, total: 0 }, multiple: { answered: 0, total: 0 }, judge: { answered: 0, total: 0 }, fill: { answered: 0, total: 0 } };
@@ -126,15 +332,17 @@
       attempts += r.attempts || 0;
       if (r.lastCorrect === false) wrongCount++;
     }
-    return { answered, mastered, attempts, wrongCount, accuracy: fmtPercent(correctAttempts, attempts), byType };
+    return { answered, mastered, attempts, wrongCount, accuracy: fmtPercent(correctAttempts, attempts), byType, dueToday: reviewDueList().length };
   }
 
   function prediction() {
     const perType = {};
     for (const type of Object.keys(TYPE_LABELS)) perType[type] = { sum: 0, total: 0, answered: 0, mastered: 0 };
+    const perTopic = {};
+    for (const topic of topicBank?.topics || []) perTopic[topic.id] = { sum: 0, total: 0, answered: 0, mastered: 0, due: 0 };
     let probabilitySum = 0;
-    let varianceSum = 0;
     let coverageSum = 0;
+    const todayEnd = endOfLocalDay();
     for (const q of questions) {
       const r = state.records[q.index];
       let p = TYPE_PRIOR[q.type];
@@ -151,13 +359,24 @@
         }
       }
       probabilitySum += p;
-      varianceSum += p * (1 - p);
       const bucket = perType[q.type];
       bucket.sum += p;
       bucket.total++;
+      const topicBucket = perTopic[topicOf(q.index)];
+      if (topicBucket) {
+        topicBucket.sum += p;
+        topicBucket.total++;
+      }
       if (r?.attempts > 0) {
         bucket.answered++;
-        if (r.everCorrect) bucket.mastered++;
+        if (topicBucket) {
+          topicBucket.answered++;
+          if (r.review?.dueAt <= todayEnd) topicBucket.due++;
+        }
+        if (r.everCorrect) {
+          bucket.mastered++;
+          if (topicBucket) topicBucket.mastered++;
+        }
       }
     }
     const coverage = coverageSum / TOTAL;
@@ -184,6 +403,18 @@
       rate: Math.round((perType[type].sum / perType[type].total) * 100),
     }));
     const weakest = [...breakdown].sort((a, b) => a.rate - b.rate || (a.answered / a.total) - (b.answered / b.total))[0];
+    const topicBreakdown = (topicBank?.topics || []).map(topic => {
+      const bucket = perTopic[topic.id];
+      const mastery = bucket.sum / bucket.total;
+      const topicCoverage = bucket.answered / bucket.total;
+      return {
+        ...topic,
+        ...bucket,
+        rate: Math.round(mastery * 100),
+        coveragePct: Math.round(topicCoverage * 100),
+        weakness: Math.round((1 - mastery) * 70 + (1 - topicCoverage) * 30),
+      };
+    }).sort((a, b) => b.weakness - a.weakness);
     return {
       unlocked: coverageSum >= 10,
       remaining: Math.max(0, 10 - coverageSum),
@@ -198,6 +429,8 @@
       confidenceNote,
       breakdown,
       weakest,
+      topics: topicBreakdown,
+      weakTopics: topicBreakdown.slice(0, 2).map(topic => topic.id),
     };
   }
 
@@ -224,6 +457,336 @@
       [a[i], a[j]] = [a[j], a[i]];
     }
     return a;
+  }
+
+  function buildSprint(count) {
+    const pred = prediction();
+    const weakSet = new Set(pred.weakTopics);
+    const topicRank = new Map(pred.topics.map((topic, i) => [topic.id, i]));
+    const dueQuota = Math.floor(count * 0.5);
+    const newQuota = Math.floor(count * 0.3);
+    const reinforceQuota = count - dueQuota - newQuota;
+    const indices = [];
+    const reasons = {};
+    const selected = new Set();
+    const take = (pool, limit, reason) => {
+      let added = 0;
+      for (const index of pool) {
+        if (added >= limit) break;
+        if (selected.has(index)) continue;
+        selected.add(index);
+        indices.push(index);
+        reasons[index] = reason;
+        added++;
+      }
+      return added;
+    };
+
+    const due = reviewDueList().slice();
+    take(due, dueQuota, "due");
+
+    const unseen = shuffle(questions.filter(q => !(state.records[q.index]?.attempts > 0)).map(q => q.index));
+    const weakUnseen = unseen.filter(index => weakSet.has(topicOf(index)));
+    const otherUnseen = unseen.filter(index => !weakSet.has(topicOf(index)));
+    let addedNew = take([...weakUnseen, ...otherUnseen], newQuota, "new");
+    let shortage = newQuota - addedNew;
+
+    const reinforce = questions
+      .filter(q => {
+        const r = state.records[q.index];
+        return r?.attempts > 0 && r.everCorrect && !selected.has(q.index);
+      })
+      .sort((a, b) => {
+        const ra = state.records[a.index].review || {};
+        const rb = state.records[b.index].review || {};
+        const weakDiff = (weakSet.has(topicOf(a.index)) ? 0 : 1) - (weakSet.has(topicOf(b.index)) ? 0 : 1);
+        return weakDiff || (ra.stage ?? 1) - (rb.stage ?? 1) || (rb.lapses || 0) - (ra.lapses || 0) || (topicRank.get(topicOf(a.index)) ?? 9) - (topicRank.get(topicOf(b.index)) ?? 9);
+      })
+      .map(q => q.index);
+    let addedReinforce = take(reinforce, reinforceQuota + shortage, "reinforce");
+    shortage = reinforceQuota - Math.min(addedReinforce, reinforceQuota);
+
+    if (indices.length < count) {
+      const fallback = shuffle(questions.map(q => q.index)).filter(index => !selected.has(index));
+      let fallbackAdded = take(fallback, count - indices.length, shortage > 0 ? "reinforce" : "new");
+      if (fallbackAdded && reasons[fallback[0]] === "reinforce") {
+        // Keep the three visible reasons meaningful even when the pool is tiny.
+      }
+    }
+    const shuffled = shuffle(indices).slice(0, count);
+    return { indices: shuffled, reasons };
+  }
+
+  function startSprint(count) {
+    const { indices, reasons } = buildSprint(count);
+    startSession("sprint", indices, 0, `智能冲刺 · ${count} 题`, { sprintReasons: reasons });
+  }
+
+  function startReviewQueue() {
+    const due = reviewDueList();
+    if (!due.length) {
+      toast("现在没有到期的复习题，先去练几题吧");
+      return;
+    }
+    startSession("due", due, 0, "待复习");
+  }
+
+  function allocateMock(count) {
+    const types = ["single", "multiple", "judge", "fill"];
+    const counts = Object.fromEntries(types.map(type => [type, questions.filter(q => q.type === type).length]));
+    const raw = types.map(type => ({ type, exact: (counts[type] / TOTAL) * count }));
+    const allocation = Object.fromEntries(raw.map(item => [item.type, Math.floor(item.exact)]));
+    let remaining = count - Object.values(allocation).reduce((a, b) => a + b, 0);
+    for (const item of [...raw].sort((a, b) => (b.exact - Math.floor(b.exact)) - (a.exact - Math.floor(a.exact)))) {
+      if (remaining <= 0) break;
+      allocation[item.type]++;
+      remaining--;
+    }
+    return allocation;
+  }
+
+  function mockQuestionsFor(count) {
+    const allocation = allocateMock(count);
+    const chosen = [];
+    for (const [type, quota] of Object.entries(allocation)) {
+      const pool = questions.filter(q => q.type === type).map(q => q.index);
+      const unseen = shuffle(pool.filter(index => !(state.records[index]?.attempts > 0)));
+      const seen = shuffle(pool.filter(index => state.records[index]?.attempts > 0));
+      chosen.push(...[...unseen, ...seen].slice(0, quota));
+    }
+    return shuffle(chosen);
+  }
+
+  function mockRemainingMs(mock = state.activeMock, now = Date.now()) {
+    return mock ? Math.max(0, mock.deadlineAt - now) : 0;
+  }
+
+  function startMock(count, minutes = null) {
+    const preset = MOCK_PRESETS.find(item => item.count === count) || MOCK_PRESETS[0];
+    const durationMinutes = Number.isFinite(minutes) && minutes > 0 ? minutes : preset.minutes;
+    const now = Date.now();
+    state.activeMock = {
+      id: `mock-${now}`,
+      preset: preset.count,
+      durationSec: durationMinutes * 60,
+      startedAt: now,
+      deadlineAt: now + durationMinutes * 60 * 1000,
+      questionIds: mockQuestionsFor(preset.count),
+      answers: {},
+      index: 0,
+    };
+    saveState();
+    ui.view = "mock";
+    ui.session = null;
+    ui.sheetOpen = false;
+    ui.predictionOpen = false;
+    ui.mockSetupOpen = false;
+    ui.mockSheetOpen = false;
+    ui.reasonFilterOpen = false;
+    stopMockTimer();
+    window.scrollTo(0, 0);
+    render();
+  }
+
+  function resumeMock() {
+    if (!state.activeMock) {
+      toast("没有进行中的模考");
+      return;
+    }
+    ui.view = "mock";
+    ui.session = null;
+    ui.predictionOpen = false;
+    ui.mockSetupOpen = false;
+    ui.mockSheetOpen = false;
+    ui.reasonFilterOpen = false;
+    window.scrollTo(0, 0);
+    render();
+  }
+
+  function mockCurrentQuestion() {
+    return state.activeMock ? byIndex.get(state.activeMock.questionIds[state.activeMock.index]) : null;
+  }
+
+  function mockValuesFor(index) {
+    return state.activeMock?.answers[index] ? [...state.activeMock.answers[index]] : [];
+  }
+
+  function mockIsAnswered(q, values) {
+    return q.type === "fill" ? values.length === q.blanks && values.every(v => String(v || "").trim()) : values.length > 0;
+  }
+
+  function chooseMockOption(id) {
+    const mock = state.activeMock;
+    const q = mockCurrentQuestion();
+    if (!mock || !q) return;
+    const current = mockValuesFor(q.index);
+    if (q.type === "multiple") {
+      mock.answers[q.index] = current.includes(id) ? current.filter(x => x !== id) : [...current, id].sort();
+    } else {
+      mock.answers[q.index] = [id];
+    }
+    saveState();
+    render();
+  }
+
+  function mockMove(delta) {
+    const mock = state.activeMock;
+    if (!mock) return;
+    const next = mock.index + delta;
+    if (next < 0) return;
+    if (next >= mock.questionIds.length) {
+      requestSubmitMock();
+      return;
+    }
+    mock.index = next;
+    ui.mockSheetOpen = false;
+    saveState();
+    window.scrollTo(0, 0);
+    render();
+  }
+
+  function mockJump(pos) {
+    const mock = state.activeMock;
+    if (!mock || pos < 0 || pos >= mock.questionIds.length) return;
+    mock.index = pos;
+    ui.mockSheetOpen = false;
+    saveState();
+    window.scrollTo(0, 0);
+    render();
+  }
+
+  function requestSubmitMock() {
+    const mock = state.activeMock;
+    if (!mock) return;
+    const unanswered = mock.questionIds.filter(index => {
+      const q = byIndex.get(index);
+      return !mockIsAnswered(q, mockValuesFor(index));
+    }).length;
+    if (unanswered > 0 && !window.confirm(`还有 ${unanswered} 题未作答，确定现在交卷吗？未答题会按错题处理。`)) return;
+    finalizeMock(false);
+  }
+
+  function isFillAnswerCorrect(q, values, ans) {
+    const mine = values.map(normalizedFill);
+    const expected = ans.answer.map(normalizedFill);
+    return ans.orderSwapAllowed
+      ? JSON.stringify([...mine].sort()) === JSON.stringify([...expected].sort())
+      : mine.every((v, i) => v === expected[i]);
+  }
+
+  function reportScore(report) {
+    const correct = report.items.filter(item => item.finalCorrect).length;
+    return Math.round((correct / report.items.length) * 100);
+  }
+
+  function updateMockHistory(report) {
+    const summary = {
+      id: report.id,
+      date: report.submittedAt,
+      preset: report.items.length,
+      score: reportScore(report),
+      timeUsedSec: report.timeUsedSec,
+      autoSubmitted: report.autoSubmitted,
+      finalized: report.finalized,
+      correct: report.items.filter(item => item.finalCorrect).length,
+    };
+    state.mockHistory = [summary, ...state.mockHistory.filter(item => item.id !== report.id)].slice(0, 10);
+  }
+
+  function finalizeMock(autoSubmitted) {
+    const mock = state.activeMock;
+    if (!mock) return;
+    stopMockTimer();
+    const now = Date.now();
+    const items = [];
+    for (const index of mock.questionIds) {
+      const q = byIndex.get(index);
+      const ans = officialFor(index);
+      const values = mockValuesFor(index);
+      const answered = mockIsAnswered(q, values);
+      let correct = false;
+      let pending = false;
+      if (answered) {
+        if (q.type === "fill") {
+          correct = isFillAnswerCorrect(q, values, ans);
+          pending = !correct;
+        } else {
+          const mine = q.type === "multiple" ? [...values].sort().join("") : values[0];
+          const expected = q.type === "multiple" ? [...ans.answer].sort().join("") : ans.answer[0];
+          correct = mine === expected;
+        }
+      }
+      recordAnswer(index, answered ? values : [], correct, now);
+      items.push({ index, userAnswer: values, answered, pending, finalCorrect: correct, autoCorrect: correct });
+    }
+    const report = {
+      id: mock.id,
+      startedAt: mock.startedAt,
+      submittedAt: now,
+      deadlineAt: mock.deadlineAt,
+      durationSec: mock.durationSec,
+      timeUsedSec: Math.min(mock.durationSec, Math.max(0, Math.round((now - mock.startedAt) / 1000))),
+      autoSubmitted: !!autoSubmitted,
+      items,
+      finalized: !items.some(item => item.pending),
+    };
+    state.activeMock = null;
+    state.lastMockReport = report;
+    updateMockHistory(report);
+    saveState();
+    ui.view = "mock-report";
+    ui.mockSheetOpen = false;
+    window.scrollTo(0, 0);
+    render();
+  }
+
+  function resolveMockFill(index, isCorrect) {
+    const report = state.lastMockReport;
+    const item = report?.items.find(entry => entry.index === index && entry.pending);
+    if (!item) return;
+    if (isCorrect && !item.finalCorrect) {
+      const r = state.records[index];
+      if (r) {
+        r.correct = (r.correct || 0) + 1;
+        r.wrong = Math.max(0, (r.wrong || 0) - 1);
+        r.everCorrect = true;
+        r.lastCorrect = true;
+        updateReview(r, true, Date.now());
+      }
+      item.finalCorrect = true;
+    }
+    item.pending = false;
+    item.resolvedBy = "self";
+    report.finalized = !report.items.some(entry => entry.pending);
+    updateMockHistory(report);
+    saveState();
+    render();
+  }
+
+  function stopMockTimer() {
+    if (mockTimerHandle) {
+      clearInterval(mockTimerHandle);
+      mockTimerHandle = null;
+    }
+  }
+
+  function tickMockTimer() {
+    if (ui.view !== "mock" || !state.activeMock) return;
+    const remaining = mockRemainingMs();
+    const el = document.getElementById("mockTimer");
+    if (el) {
+      el.textContent = formatClock(Math.ceil(remaining / 1000));
+      el.classList.toggle("urgent", remaining <= 5 * 60 * 1000);
+    }
+    if (remaining <= 0) finalizeMock(true);
+  }
+
+  function afterMockRender() {
+    stopMockTimer();
+    if (ui.view !== "mock" || !state.activeMock) return;
+    if (state.activeMock.index >= state.activeMock.questionIds.length) state.activeMock.index = 0;
+    tickMockTimer();
+    mockTimerHandle = setInterval(tickMockTimer, 250);
   }
 
   function officialFor(index) {
@@ -265,7 +828,7 @@
     return { selected: [], fillValues: [], result: null, correct: null, saved: false };
   }
 
-  function startSession(mode, indices, pos = 0, title = "") {
+  function startSession(mode, indices, pos = 0, title = "", extra = null) {
     if (!indices || !indices.length) {
       toast("这里暂时还没有题目");
       return;
@@ -282,12 +845,17 @@
       review: mode === "review",
       scrollToTop: true,
       ...emptyAttempt(),
+      ...(extra || {}),
       fillValues: q.type === "fill" ? Array(q.blanks).fill("") : [],
     };
     ui.view = "practice";
     ui.sheetOpen = false;
     ui.predictionOpen = false;
     ui.fontOpen = false;
+    ui.sprintSetupOpen = false;
+    ui.mockSetupOpen = false;
+    ui.mockSheetOpen = false;
+    stopMockTimer();
     window.scrollTo(0, 0);
     render();
   }
@@ -301,6 +869,8 @@
       favorite: "收藏夹",
       search: "搜索结果",
       type: "专项练习",
+      sprint: "智能冲刺",
+      due: "待复习",
     }[mode] || "题库练习";
   }
 
@@ -347,21 +917,31 @@
   }
 
   function goHome() {
+    stopMockTimer();
     ui.view = "home";
     ui.session = null;
     ui.sheetOpen = false;
     ui.fontOpen = false;
     ui.predictionOpen = false;
+    ui.sprintSetupOpen = false;
+    ui.mockSetupOpen = false;
+    ui.mockSheetOpen = false;
     window.scrollTo(0, 0);
     render();
   }
 
   function render() {
     if (!bank) return;
+    if (ui.view !== "mock") stopMockTimer();
     if (ui.view === "practice" && ui.session) {
       const previousScroll = document.querySelector(".practice-content")?.scrollTop || 0;
       app.innerHTML = renderPractice();
       afterPracticeRender(previousScroll);
+    } else if (ui.view === "mock" && state.activeMock) {
+      app.innerHTML = renderMock();
+      afterMockRender();
+    } else if (ui.view === "mock-report" && state.lastMockReport) {
+      app.innerHTML = renderMockReport();
     } else {
       app.innerHTML = renderHome();
       bindSearchInput();
@@ -386,6 +966,8 @@
     const next = nextUnanswered(state.lastIndex || 1);
     const pct = Math.round((st.answered / TOTAL) * 100);
     const favoriteCount = favoriteIndices().length;
+    const activeMock = state.activeMock;
+    const mockRemaining = activeMock ? mockRemainingMs(activeMock) : 0;
     const typeInfo = [
       ["single", "单项选择题", "single", "选择"],
       ["multiple", "多项选择题", "multiple", "多选"],
@@ -443,9 +1025,28 @@
               <span class="forecast-foot"><span>按刷题覆盖率和掌握程度动态估算</span><span>仅供参考</span></span>
             </button>
 
+            <div class="section-head"><h2>冲刺工具</h2><span>记忆 · 强化 · 实战</span></div>
+            <div class="sprint-tools">
+              <button class="sprint-tool due" data-action="review-queue">
+                <span class="sprint-tool-icon">${ICON.clock}</span>
+                <strong>待复习</strong>
+                <small>${st.dueToday ? `${st.dueToday} 题今日到期` : "暂无到期"}</small>
+              </button>
+              <button class="sprint-tool sprint" data-action="open-sprint-setup">
+                <span class="sprint-tool-icon">${ICON.target}</span>
+                <strong>智能冲刺</strong>
+                <small>到期 + 新题 + 巩固</small>
+              </button>
+              <button class="sprint-tool mock ${activeMock ? "is-active" : ""}" data-action="${activeMock ? "resume-mock" : "open-mock-setup"}">
+                <span class="sprint-tool-icon">${ICON.timer}</span>
+                <strong>${activeMock ? "继续模考" : "限时模考"}</strong>
+                <small>${activeMock ? `${mockRemaining > 0 ? `剩 ${formatClock(Math.ceil(mockRemaining / 1000))}` : "已超时待结算"}` : "全真 100 题"}</small>
+              </button>
+            </div>
+
             <div class="section-head"><h2>换个刷法</h2><span>进度只保存在这台手机</span></div>
             <div class="quick-grid">
-              <button class="quick-btn" data-nav="random"><span class="quick-icon gold">${ICON.shuffle}</span><strong>随机练习</strong><small>打乱顺序</small></button>
+              <button class="quick-btn" data-nav="random"><span class="quick-icon gold">${ICON.shuffle}</span><strong>随机练习</strong><small>${st.answered < TOTAL ? `${TOTAL - st.answered} 题未练` : "已全部练过"}</small></button>
               <button class="quick-btn" data-nav="review"><span class="quick-icon wine">${ICON.eye}</span><strong>背题速览</strong><small>直接看答案</small></button>
               <button class="quick-btn" data-nav="wrong"><span class="quick-icon green">${ICON.wrong}</span><strong>错题本</strong><small>${st.wrongCount ? `${st.wrongCount} 题待消化` : "还没错题"}</small></button>
               <button class="quick-btn" data-nav="favorite"><span class="quick-icon blue">${ICON.star}</span><strong>收藏夹</strong><small>${favoriteCount ? `${favoriteCount} 题常回看` : "点亮星标"}</small></button>
@@ -468,6 +1069,13 @@
               <div class="pref-title"><span class="pref-icon">Aa</span><div><strong>刷题字体</strong><small>当前：${FONT_LABELS[state.fontSize]} · 实时生效</small></div></div>
               <div class="font-segment" role="group" aria-label="刷题字体大小">${FONT_OPTIONS.map(([value, label]) => `<button class="${state.fontSize === value ? "active" : ""}" data-set-font="${value}" aria-pressed="${state.fontSize === value}">${label}</button>`).join("")}</div>
             </div>
+            <div class="pref-card feedback-pref">
+              <div class="pref-title"><span class="pref-icon feedback">${ICON.sound}</span><div><strong>答题反馈</strong><small>振动与音效可分别开关</small></div></div>
+              <div class="feedback-switches">
+                <button class="${state.feedback.haptics ? "active" : ""}" data-action="toggle-haptics" aria-pressed="${state.feedback.haptics}">${ICON.vibrate}<span>振动</span><b>${state.feedback.haptics ? "开" : "关"}</b></button>
+                <button class="${state.feedback.sounds ? "active" : ""}" data-action="toggle-sounds" aria-pressed="${state.feedback.sounds}">${ICON.sound}<span>音效</span><b>${state.feedback.sounds ? "开" : "关"}</b></button>
+              </div>
+            </div>
 
             <div class="section-head"><h2>搜一个知识点</h2><span>题干、选项都能搜</span></div>
             <div class="search-box">
@@ -486,7 +1094,49 @@
         </main>
         ${bottomNav("home")}
         ${ui.predictionOpen ? renderPredictionSheet(pred) : ""}
+        ${ui.sprintSetupOpen ? renderSprintSetup() : ""}
+        ${ui.mockSetupOpen ? renderMockSetup() : ""}
       </div>`;
+  }
+
+  function renderSprintSetup() {
+    return `<div class="sheet-overlay" data-action="overlay-close">
+      <section class="sheet setup-sheet" role="dialog" aria-modal="true" aria-label="智能冲刺设置">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head"><h2>智能冲刺</h2><button class="sheet-close" data-action="close-sprint-setup" aria-label="关闭智能冲刺设置">×</button></div>
+        <p class="setup-lead">系统只做一件事：把最容易提分的题排到你面前。每次约 <b>50% 到期复习、30% 薄弱章节新题、20% 巩固题</b>。</p>
+        <div class="sprint-options">
+          ${[[10, "快速热身", "约 5–8 分钟"], [20, "标准冲刺", "约 10–15 分钟"], [30, "加量训练", "约 15–25 分钟"]].map(([count, label, time]) => `<button data-start-sprint="${count}"><span><b>${count}</b><small>题</small></span><div><strong>${label}</strong><small>${time}</small></div>${ICON.chevronRight}</button>`).join("")}
+        </div>
+        <div class="setup-note"><span>${ICON.target}</span><p>到期题按“刚答错、反复错、逾期久”优先；新题来自当前最薄弱的两个章节；题量不足时自动从其他题补齐。</p></div>
+      </section>
+    </div>`;
+  }
+
+  function renderMockSetup() {
+    const history = state.mockHistory || [];
+    const allocation = allocateMock(100);
+    const quickPresets = MOCK_PRESETS.filter(preset => preset.count < 100);
+    return `<div class="sheet-overlay" data-action="overlay-close">
+      <section class="sheet setup-sheet" role="dialog" aria-modal="true" aria-label="限时模考设置">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head"><h2>模考中心</h2><button class="sheet-close" data-action="close-mock-setup" aria-label="关闭模考设置">×</button></div>
+        <p class="setup-lead">期末考试是 <b>100 题、60 分钟</b>，全真模考按这个实考节奏配置。按题库真实题型比例抽题，优先未练题；考试中不显示答案，交卷后统一复盘。</p>
+        <div class="full-mock-card">
+          <div class="full-mock-top"><span class="full-mock-tag">全真模考</span><span>期末实考：100题 · 60分钟</span></div>
+          <div class="full-mock-main"><strong>100<small>题</small></strong><div><b>期末全套模拟</b><small>单选 ${allocation.single} · 多选 ${allocation.multiple} · 判断 ${allocation.judge} · 填空 ${allocation.fill}</small></div></div>
+          <div class="exam-pace"><span>${ICON.timer}<b>60 分钟</b>倒计时</span><i></i><span>平均每题 <b>36 秒</b></span><i></i><span>到点自动交卷</span></div>
+          <div class="mock-time-hint">严格按实考节奏：60 分钟结束后自动交卷；未作答题按错题处理，并进入记忆复习。</div>
+          <button class="btn full-mock-start" data-start-mock="100">开始全真模考 · 100题 / 60分钟 ${ICON.arrowRight}</button>
+        </div>
+        <div class="quick-mock-head"><strong>碎片时间热身</strong><span>不计作全真模考配置</span></div>
+        <div class="quick-mock-grid">
+          ${quickPresets.map(preset => `<button data-start-mock="${preset.count}"><span><b>${preset.count}</b><small>题</small></span><div><strong>${preset.label}</strong><small>${preset.minutes} 分钟 · 按实考配速缩小</small></div>${ICON.chevronRight}</button>`).join("")}
+        </div>
+        ${history.length ? `<div class="mock-mini-history"><div><strong>最近模考</strong><span>保留最近 ${history.length} 次</span></div><div class="mock-history-row">${history.slice(0, 3).map(item => `<span><b>${item.score}</b><small>${item.preset}题 · ${new Date(item.date).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })}</small></span>`).join("")}</div></div>` : ""}
+        <div class="setup-note"><span>${ICON.timer}</span><p>计时在后台继续。中途退出会保留试卷和截止时间；到点自动交卷，未作答题按错题处理。全真模考建议在安静环境一次完成。</p></div>
+      </section>
+    </div>`;
   }
 
   function renderPredictionSheet(pred) {
@@ -521,12 +1171,20 @@
               <div class="pred-row-foot"><span>已练 ${item.answered}/${item.total}</span><span>答对过 ${item.mastered} 题</span></div>
             </div>`).join("")}
           </div>
+          <div class="pred-section-title"><h3>章节掌握度</h3><span>按薄弱程度排序</span></div>
+          <div class="pred-breakdown topic-breakdown">
+            ${pred.topics.map((topic, i) => `<div class="topic-row" style="--topic-color:${topic.color}">
+              <div class="topic-row-head"><span><b>${topic.label}</b>${i === 0 ? '<em class="weak-tag">优先补强</em>' : ""}</span><strong>${topic.rate}%</strong></div>
+              <div class="pred-row-bar"><i style="width:${topic.rate}%;background:${topic.color}"></i></div>
+              <div class="pred-row-foot"><span>已练 ${topic.answered}/${topic.total} · 覆盖 ${topic.coveragePct}%</span><span>${topic.due ? `${topic.due} 题待复习` : "暂无到期"}</span></div>
+            </div>`).join("")}
+          </div>
           <div class="pred-tip">
             <div><span>优先补强</span><strong>${weak.label}</strong></div>
-            <p>${weakLeft > 0 ? `还有 ${weakLeft} 题没练，先把覆盖补起来，提分通常最快。` : "已经全部练过，建议用错题本回看易错点，保持题感。"}</p>
+            <p>${weakLeft > 0 ? `还有 ${weakLeft} 题没练，先把覆盖补起来。` : "已经全部练过，建议回看易错点。"}章节优先：<b>${pred.topics[0]?.label || "导论"}</b>。</p>
             <button class="btn btn-sm btn-gold" data-start-type="${weak.type}">去练${weak.label} ${ICON.arrowRight}</button>
           </div>
-          <div class="pred-method"><strong>这个分数怎么来的？</strong><p>首次就答对按约 90% 掌握度估算；做错后订正掌握按 68%–78%；只答错按 18%–22%；未练题按各题型随机基线计入。练得越全，区间越窄。</p><small>这是根据本机刷题表现生成的参考估算，不是官方模考，也不保证最终考试成绩。</small></div>
+          <div class="pred-method"><strong>这个分数怎么来的？</strong><p>首次就答对按约 90% 掌握度估算；做错后订正掌握按 68%–78%；只答错按 18%–22%；未练题按各题型随机基线计入。章节薄弱度 = 正确率缺口 × 70% + 覆盖缺口 × 30%，只用于安排复习优先级。</p><small>这是根据本机刷题表现生成的参考估算，不是官方模考，也不保证最终考试成绩。</small></div>
           <button class="btn btn-primary pred-go" data-action="resume">继续刷题 ${ICON.arrowRight}</button>
         </div>` : `<div class="pred-locked-sheet">
           <div class="pred-locked-orb">≈</div>
@@ -628,10 +1286,22 @@
     const title = pending ? "自动比对没匹配上" : correct ? "回答正确！" : "这题答错了，记下考点";
     const sub = pending ? "填空题允许同义表达，请对照官方答案自评。" : correct ? "漂亮，这个知识点已经拿下。" : "别急，看一眼正确答案，下一遍就会更稳。";
     const userText = displayUserAnswer(q, q.type === "fill" ? s.fillValues : s.selected);
+    const review = state.records[q.index]?.review;
+    const reviewNext = review
+      ? `<div class="review-next">${ICON.clock}<span>记忆安排：<b>${REVIEW_LABELS[review.stage]}</b> · ${review.stage === 0 ? "约 10 分钟后" : formatSpan(review.dueAt - Date.now())}再复习</span></div>`
+      : "";
+    const note = state.notes[q.index] || { reason: "", text: "" };
+    const noteEditor = (!correct || pending) ? `<div class="note-editor">
+      <div class="note-title">${ICON.note}<strong>错因与笔记</strong><small>可选 · 下次复盘时重点看</small></div>
+      <div class="reason-chips">${REASONS.map(reason => `<button class="${note.reason === reason ? "active" : ""}" data-action="set-reason" data-reason="${reason}" aria-pressed="${note.reason === reason}">${reason}</button>`).join("")}</div>
+      <textarea class="note-input" data-note-index="${q.index}" maxlength="200" rows="2" placeholder="写一句提醒自己：为什么错、下次注意什么…">${escapeHtml(note.text || "")}</textarea>
+    </div>` : "";
     return `<section class="feedback ${pending ? "pending" : correct ? "correct" : "wrong"}" aria-live="polite">
       <div class="feedback-head"><span class="feedback-symbol">${symbol}</span><div><div class="feedback-title">${title}</div><p class="feedback-sub">${sub}</p></div></div>
       <div class="official-answer">${officialAnswerHtml(q, ans)}</div>
       ${pending ? `<div class="self-check"><button class="btn btn-sm btn-soft-green" data-action="self-right">我写对了，算正确</button><button class="btn btn-sm btn-soft-red" data-action="self-wrong">记入错题</button></div>` : `<div class="answer-compare"><span>你的答案：<b>${escapeHtml(userText)}</b></span><span>官方答案：<b>${escapeHtml(displayAnswer(q, ans))}</b></span></div>`}
+      ${reviewNext}
+      ${noteEditor}
     </section>`;
   }
 
@@ -654,17 +1324,46 @@
     </div>`;
   }
 
+  function renderReasonFilterSheet() {
+    const wrong = wrongIndices();
+    const counts = { all: wrong.length, none: 0 };
+    for (const reason of REASONS) counts[reason] = 0;
+    for (const index of wrong) {
+      const reason = state.notes[index]?.reason;
+      if (REASONS.includes(reason)) counts[reason]++;
+      else counts.none++;
+    }
+    const rows = [["all", "全部错因"], ["none", "未标记错因"], ...REASONS.map(reason => [reason, reason])];
+    return `<div class="sheet-overlay" data-action="overlay-close">
+      <section class="sheet reason-filter-sheet" role="dialog" aria-modal="true" aria-label="按错因筛选错题">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head"><h2>错题本 · 按错因筛选</h2><button class="sheet-close" data-action="close-reason-filter" aria-label="关闭错因筛选">×</button></div>
+        <p class="filter-lead">错因来自你在答题后留下的个人复盘标签；筛选只改变本轮错题顺序范围，不移除任何错题。</p>
+        <div class="reason-filter-list">
+          ${rows.map(([value, label]) => `<button class="${ui.wrongFilter === value ? "active" : ""}" data-action="set-wrong-filter" data-reason="${value}" ${counts[value] === 0 && ui.wrongFilter !== value ? "disabled" : ""}><span>${label}</span><b>${counts[value]} 题</b>${ui.wrongFilter === value ? `<em>当前</em>` : ""}</button>`).join("")}
+        </div>
+      </section>
+    </div>`;
+  }
+
   function renderFontSheet() {
     return `<div class="sheet-overlay font-overlay" data-action="overlay-close">
-      <section class="sheet font-sheet" role="dialog" aria-modal="true" aria-label="刷题字体设置">
+      <section class="sheet font-sheet" role="dialog" aria-modal="true" aria-label="阅读与答题反馈设置">
         <div class="sheet-grabber"></div>
-        <div class="sheet-head"><h2>刷题字体</h2><button class="sheet-close" data-action="close-font" aria-label="关闭字体设置">×</button></div>
+        <div class="sheet-head"><h2>阅读与答题反馈</h2><button class="sheet-close" data-action="close-font" aria-label="关闭阅读与反馈设置">×</button></div>
         <p class="font-lead">只调整刷题时的题干、选项、填空和答案文字；首页与学习记录不受影响。</p>
         <div class="font-preview"><span class="badge single">单选题</span><p>生产关系一定要适合生产力发展状况的规律。</p><div><i>A</i><span>生产力决定生产关系</span></div></div>
         <div class="font-grid" role="group" aria-label="选择字体大小">
           ${FONT_OPTIONS.map(([value, label]) => `<button class="${state.fontSize === value ? "active" : ""}" data-set-font="${value}" aria-pressed="${state.fontSize === value}"><span style="font-size:${{ small: 15, medium: 18, large: 21, xlarge: 24 }[value]}px">Aa</span><strong>${label}</strong></button>`).join("")}
         </div>
         <p class="font-current">当前：<b>${FONT_LABELS[state.fontSize]}</b>${state.fontSize === "xlarge" ? " · 答案较长时可在题卡内上下滑动" : " · 选好即可继续答题"}</p>
+        <div class="sheet-divider"></div>
+        <div class="feedback-sheet-title"><strong>答题反馈</strong><small>答对轻振一下＋上行提示音；答错双振＋下行提示音</small></div>
+        <div class="feedback-switches large">
+          <button class="${state.feedback.haptics ? "active" : ""}" data-action="toggle-haptics" aria-pressed="${state.feedback.haptics}">${ICON.vibrate}<span>振动反馈</span><b>${state.feedback.haptics ? "已开启" : "已关闭"}</b></button>
+          <button class="${state.feedback.sounds ? "active" : ""}" data-action="toggle-sounds" aria-pressed="${state.feedback.sounds}">${ICON.sound}<span>提示音效</span><b>${state.feedback.sounds ? "已开启" : "已关闭"}</b></button>
+        </div>
+        <div class="feedback-preview"><span>试听效果</span><button data-action="test-feedback-right">${ICON.sound}答对</button><button data-action="test-feedback-wrong">${ICON.sound}答错</button></div>
         <button class="btn btn-primary" data-action="close-font">完成</button>
       </section>
     </div>`;
@@ -679,6 +1378,10 @@
     const progress = ((s.pos + 1) / s.indices.length) * 100;
     const typeClass = q.type;
     const modeBadge = s.review ? "背题模式" : s.title;
+    const sprintReason = s.sprintReasons?.[q.index] || "";
+    const sprintReasonLabel = { due: "到期复习", new: "薄弱章节新题", reinforce: "巩固题" }[sprintReason] || "";
+    const savedNote = state.notes[q.index];
+    const wrongFilterLabel = s.mode === "wrong" ? (ui.wrongFilter === "all" ? "全部错因" : ui.wrongFilter === "none" ? "未标记" : ui.wrongFilter) : "";
     const plainStem = escapeHtml(q.stem).replaceAll("\n", "<br>");
     const isMulti = q.type === "multiple";
     const isFill = q.type === "fill";
@@ -708,7 +1411,7 @@
           <button class="icon-btn" data-action="home" aria-label="返回首页">${ICON.chevronLeft}</button>
           <div class="practice-heading"><strong>${escapeHtml(modeBadge)}</strong><small>${s.indices.length === TOTAL ? "2026秋马原 · 571题" : `本轮共 ${s.indices.length} 题 · 官方答案`}</small></div>
           <div class="practice-actions">
-            <button class="icon-btn font-toggle" data-action="open-font" aria-label="调整刷题字体">Aa</button>
+            <button class="icon-btn font-toggle" data-action="open-font" aria-label="阅读与答题反馈设置">Aa</button>
             <button class="icon-btn star ${starred ? "active" : ""}" data-action="toggle-star" aria-label="${starred ? "取消收藏" : "收藏这道题"}">${ICON.star}</button>
           </div>
         </header>
@@ -716,6 +1419,8 @@
         <div class="practice-content">
           <div class="q-meta">
             <span class="badge ${typeClass}">${escapeHtml(q.typeLabel)}</span>
+            ${sprintReasonLabel ? `<span class="badge sprint-reason ${sprintReason}">${sprintReasonLabel}</span>` : ""}
+            ${s.mode === "wrong" ? `<button class="wrong-filter-chip" data-action="open-reason-filter">${ICON.note}<span>${escapeHtml(wrongFilterLabel)}</span>${ICON.chevronRight}</button>` : ""}
             ${s.review ? `<span class="badge review">答案已展开</span>` : ""}
             <span class="q-origin">本轮 ${s.pos + 1}/${s.indices.length} · 原题库 #${q.index}</span>
           </div>
@@ -724,7 +1429,7 @@
             ${isFill ? renderFill(q, ans, s) : renderOptions(q, ans, s)}
             ${(isMulti || isFill) && !revealed ? `<div class="submit-wrap"><button class="btn btn-primary" data-action="submit" ${canSubmit ? "" : "disabled"}>${submitText}</button></div>` : ""}
           </article>
-          ${s.review ? `<section class="review-answer"><div class="official-answer">${officialAnswerHtml(q, ans)}</div></section>` : renderFeedback(q, ans, s)}
+          ${s.review ? `<section class="review-answer"><div class="official-answer">${officialAnswerHtml(q, ans)}</div>${savedNote && (savedNote.reason || savedNote.text) ? `<div class="saved-note"><div><span>${ICON.note}</span><strong>我的错因笔记</strong>${savedNote.reason ? `<em>${escapeHtml(savedNote.reason)}</em>` : ""}</div>${savedNote.text ? `<p>${escapeHtml(savedNote.text)}</p>` : ""}</div>` : ""}</section>` : renderFeedback(q, ans, s)}
         </div>
         <footer class="practice-footer" aria-label="题目导航">
           <button class="footer-side" data-action="prev" ${s.pos === 0 ? "disabled" : ""} aria-label="上一题">${ICON.chevronLeft}<span>上一题</span></button>
@@ -733,6 +1438,7 @@
         </footer>
         ${ui.sheetOpen ? renderSheet(s) : ""}
         ${ui.fontOpen ? renderFontSheet() : ""}
+        ${ui.reasonFilterOpen ? renderReasonFilterSheet() : ""}
       </main>
     </div>`;
   }
@@ -754,6 +1460,117 @@
     }
   }
 
+  function renderMock() {
+    const mock = state.activeMock;
+    const q = mockCurrentQuestion();
+    const ans = officialFor(q.index);
+    const values = mockValuesFor(q.index);
+    const fillValues = q.type === "fill" ? Array.from({ length: q.blanks }, (_, i) => values[i] || "") : [];
+    const s = { selected: q.type === "fill" ? [] : values, fillValues, review: false, result: null };
+    const answeredCount = mock.questionIds.filter(index => mockIsAnswered(byIndex.get(index), mockValuesFor(index))).length;
+    const progress = ((mock.index + 1) / mock.questionIds.length) * 100;
+    const isLast = mock.index === mock.questionIds.length - 1;
+    const plainStem = escapeHtml(q.stem).replaceAll("\n", "<br>");
+    const contentLoad = (q.stem + q.options.map(option => option.text).join("")).replace(/\s/g, "").length;
+    const densityClass = [
+      contentLoad >= 180 ? "ultra-dense" : contentLoad >= 110 ? "dense" : "",
+      q.type === "multiple" && q.stem.length >= 180 ? "material-dense" : "",
+    ].filter(Boolean).join(" ");
+    return `<div class="app-shell">
+      <main class="screen practice-screen mock-screen">
+        <header class="practice-top">
+          <button class="icon-btn" data-action="mock-exit" aria-label="暂时退出模考">${ICON.chevronLeft}</button>
+          <div class="practice-heading"><strong>限时模考</strong><small>${mock.preset} 题 · ${mock.durationSec / 60} 分钟 · 已答 ${answeredCount}/${mock.preset}</small></div>
+          <div class="mock-clock"><span>${ICON.timer}</span><b id="mockTimer">${formatClock(Math.ceil(mockRemainingMs() / 1000))}</b></div>
+        </header>
+        <div class="progress-track" aria-label="模考进度"><i style="width:${progress}%"></i></div>
+        <div class="practice-content">
+          <div class="q-meta">
+            <span class="badge ${q.type}">${escapeHtml(q.typeLabel)}</span>
+            <span class="badge review">${topicMetaOf(topicOf(q.index)).label}</span>
+            <span class="q-origin">第 ${mock.index + 1}/${mock.preset} 题 · 原题库 #${q.index}</span>
+          </div>
+          <article class="question-card ${densityClass}" aria-label="模考第 ${mock.index + 1} 题">
+            <h1 class="question-stem ${q.type === "judge" ? "judge-stem" : ""}">${plainStem}</h1>
+            ${q.type === "fill" ? renderFill(q, ans, s) : renderOptions(q, ans, s)}
+          </article>
+          <div class="mock-hint">${ICON.eye}<span>模考中不显示答案，可以返回修改；全部交卷后统一判分和复盘。</span></div>
+        </div>
+        <footer class="practice-footer" aria-label="模考导航">
+          <button class="footer-side" data-action="mock-prev" ${mock.index === 0 ? "disabled" : ""} aria-label="上一题">${ICON.chevronLeft}<span>上一题</span></button>
+          <div class="footer-main"><button class="btn btn-primary" data-action="mock-next">${isLast ? "检查并交卷" : "下一题"} ${isLast ? ICON.check : ICON.arrowRight}</button></div>
+          <button class="footer-side" data-action="open-mock-sheet" aria-label="打开模考答题卡">${ICON.card}<span>答题卡</span></button>
+        </footer>
+        ${ui.mockSheetOpen ? renderMockSheet(mock) : ""}
+      </main>
+    </div>`;
+  }
+
+  function renderMockSheet(mock) {
+    const cells = mock.questionIds.map((index, pos) => {
+      const q = byIndex.get(index);
+      const done = mockIsAnswered(q, mockValuesFor(index));
+      return `<button class="sheet-cell mock-cell ${done ? "done" : ""} ${pos === mock.index ? "current" : ""}" data-mock-jump="${pos}" aria-label="模考第 ${pos + 1} 题${done ? "，已答" : "，未答"}">${pos + 1}</button>`;
+    }).join("");
+    return `<div class="sheet-overlay" data-action="overlay-close">
+      <section class="sheet mock-sheet" role="dialog" aria-modal="true" aria-label="模考答题卡">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head"><h2>模考答题卡 · ${mock.preset} 题</h2><button class="sheet-close" data-action="close-mock-sheet" aria-label="关闭模考答题卡">×</button></div>
+        <div class="sheet-legend"><span class="legend-item"><i class="legend-dot done"></i>已答</span><span class="legend-item"><i class="legend-dot"></i>未答</span><span class="legend-item">点击题号跳转，交卷前可反复修改</span></div>
+        <div class="sheet-grid mock-grid">${cells}</div>
+        <button class="btn btn-primary mock-sheet-submit" data-action="request-submit-mock">${ICON.check} 检查并交卷</button>
+      </section>
+    </div>`;
+  }
+
+  function renderMockReport() {
+    const report = state.lastMockReport;
+    const correct = report.items.filter(item => item.finalCorrect).length;
+    const pending = report.items.filter(item => item.pending).length;
+    const score = reportScore(report);
+    const byType = Object.fromEntries(Object.keys(TYPE_LABELS).map(type => [type, { correct: 0, total: 0 }]));
+    for (const item of report.items) {
+      const type = byIndex.get(item.index).type;
+      byType[type].total++;
+      if (item.finalCorrect) byType[type].correct++;
+    }
+    const rows = report.items.map(item => {
+      const q = byIndex.get(item.index);
+      const ans = officialFor(item.index);
+      const status = item.pending ? "pending" : item.finalCorrect ? "correct" : "wrong";
+      const statusText = item.pending ? "填空待自评" : item.finalCorrect ? "答对" : "答错";
+      const userText = displayUserAnswer(q, item.userAnswer);
+      return `<article class="report-item ${status}" id="report-item-${item.index}">
+        <div class="report-item-head"><span><b>#${item.index}</b><em>${q.typeLabel}</em><small>${topicMetaOf(topicOf(item.index)).label}</small></span><strong>${statusText}</strong></div>
+        <p class="report-stem">${escapeHtml(q.stem).replaceAll("\n", "<br>")}</p>
+        <div class="report-answer-row"><span>你的答案：<b>${escapeHtml(userText)}</b></span><div class="official-answer">${officialAnswerHtml(q, ans, true)}</div></div>
+        ${item.pending ? `<div class="report-self"><span>与官方答案文字不完全一致，请对照后自评：</span><div><button class="btn btn-sm btn-soft-green" data-action="mock-self-right" data-index="${item.index}">我写对了</button><button class="btn btn-sm btn-soft-red" data-action="mock-self-wrong" data-index="${item.index}">算错</button></div></div>` : ""}
+      </article>`;
+    }).join("");
+    return `<div class="app-shell report-shell">
+      <main class="screen mock-report-screen">
+        <header class="report-top">
+          <button class="icon-btn" data-action="home" aria-label="返回首页">${ICON.chevronLeft}</button>
+          <div><small>MOCK EXAM REPORT</small><strong>模考成绩单</strong></div>
+          <span class="report-preset">${report.items.length} 题 · ${report.durationSec / 60} 分钟</span>
+        </header>
+        <div class="report-body">
+          <section class="report-hero">
+            <div><span>本次得分</span><div class="report-score">${score}<small>分</small></div><em class="${pending ? "pending" : ""}">${pending ? `还有 ${pending} 题填空待确认` : report.autoSubmitted ? "到点自动交卷" : "已完成交卷"}</em></div>
+            <div class="report-hero-side"><div><b>${correct}<small>/${report.items.length}</small></b><span>答对题数</span></div><div><b>${formatClock(report.timeUsedSec)}</b><span>本次用时</span></div></div>
+          </section>
+          <div class="report-type-grid">
+            ${Object.entries(byType).map(([type, bucket]) => `<div><span class="type-dot ${type}"></span><strong>${bucket.correct}<small>/${bucket.total}</small></strong><small>${TYPE_LABELS[type]}</small></div>`).join("")}
+          </div>
+          ${pending ? `<div class="report-pending-note">${ICON.note}<span>填空题的自动比对只是严格匹配；请在下方待自评题中判定“我写对了”或“算错”，确认后成绩和错题记录会更新。</span></div>` : ""}
+          <div class="section-title-row"><h2>逐题复盘</h2><span>答错与未答题已排入记忆复习</span></div>
+          <div class="report-list">${rows}</div>
+          <button class="btn btn-primary report-home" data-action="home">回到首页 ${ICON.arrowRight}</button>
+        </div>
+      </main>
+    </div>`;
+  }
+
   function submitCurrent(selfAssessment = null) {
     const s = ui.session;
     if (!s || s.review) return;
@@ -769,11 +1586,7 @@
       correct = [...s.selected].sort().join("") === [...ans.answer].sort().join("");
     } else if (q.type === "fill") {
       if (!s.fillValues.every(v => v.trim().length > 0)) return;
-      const mine = s.fillValues.map(normalizedFill);
-      const expected = ans.answer.map(normalizedFill);
-      correct = ans.orderSwapAllowed
-        ? JSON.stringify([...mine].sort()) === JSON.stringify([...expected].sort())
-        : mine.every((v, i) => v === expected[i]);
+      correct = isFillAnswerCorrect(q, s.fillValues, ans);
       if (selfAssessment === null && !correct) {
         s.result = "pending";
         s.pendingAutoCorrect = false;
@@ -786,27 +1599,14 @@
 
     const values = q.type === "fill" ? [...s.fillValues] : [...s.selected];
     if (!s.saved) {
-      const r = state.records[q.index] || { attempts: 0, correct: 0, wrong: 0, everCorrect: false, firstCorrect: null };
-      const isFirstAttempt = !(r.attempts > 0);
-      r.attempts = (r.attempts || 0) + 1;
-      if (isFirstAttempt) r.firstCorrect = correct;
-      if (correct) {
-        r.correct = (r.correct || 0) + 1;
-        r.everCorrect = true;
-      } else {
-        r.wrong = (r.wrong || 0) + 1;
-      }
-      r.lastCorrect = correct;
-      r.lastAnswer = displayUserAnswer(q, values);
-      r.lastAt = new Date().toISOString();
-      state.records[q.index] = r;
-      state.lastIndex = q.index;
+      recordAnswer(q.index, values, correct);
       s.saved = true;
       saveState();
     }
     s.correct = correct;
     s.result = correct ? "correct" : "wrong";
     s.scrollToFeedback = true;
+    triggerAnswerFeedback(correct);
     render();
   }
 
@@ -844,9 +1644,17 @@
     const active = ui.view === "practice" ? ui.session?.mode : "home";
     if (target === "home") return goHome();
     if (target === "practice") return startSession("sequence", questions.map(q => q.index), nextUnanswered(1).index - 1, "顺序练习");
-    if (target === "random") return startSession("random", shuffle(questions.map(q => q.index)), 0, "随机练习");
+    if (target === "random") {
+      const unseen = questions.filter(q => !(state.records[q.index]?.attempts > 0)).map(q => q.index);
+      if (!unseen.length) {
+        toast("571 题都已练过，随机模式没有未练题了；请去待复习或错题本");
+        return;
+      }
+      return startSession("random", shuffle(unseen), 0, `随机练习 · 未练 ${unseen.length} 题`);
+    }
     if (target === "review") return startSession("review", questions.map(q => q.index), nextUnanswered(1).index - 1, "背题速览");
     if (target === "wrong") {
+      ui.wrongFilter = "all";
       const ids = wrongIndices();
       if (!ids.length) {
         ui.view = "empty-wrong";
@@ -868,7 +1676,6 @@
       }
       return startSession("favorite", ids, 0, "收藏夹");
     }
-    if (target === "random") return startSession("random", shuffle(questions.map(q => q.index)), 0, "随机练习");
     if (target === "sequence") return startSession("sequence", questions.map(q => q.index), nextUnanswered(1).index - 1, "顺序练习");
     if (active) toast("正在前往…");
   }
@@ -889,9 +1696,11 @@
   async function handleClick(event) {
     if (!bank) return;
     const option = event.target.closest("[data-option]");
-    if (option) return chooseOption(option.dataset.option);
+    if (option) return ui.view === "mock" ? chooseMockOption(option.dataset.option) : chooseOption(option.dataset.option);
     const jump = event.target.closest("[data-jump]");
     if (jump) return jumpTo(Number(jump.dataset.jump));
+    const mockJumpButton = event.target.closest("[data-mock-jump]");
+    if (mockJumpButton) return mockJump(Number(mockJumpButton.dataset.mockJump));
     const nav = event.target.closest("[data-nav]");
     if (nav) return handleNav(nav.dataset.nav);
     const startType = event.target.closest("[data-start-type]");
@@ -901,6 +1710,10 @@
       const label = list[0]?.typeLabel || "专项";
       return startSession("type", list.map(q => q.index), 0, `${label}专项`);
     }
+    const startSprintButton = event.target.closest("[data-start-sprint]");
+    if (startSprintButton) return startSprint(Number(startSprintButton.dataset.startSprint));
+    const startMockButton = event.target.closest("[data-start-mock]");
+    if (startMockButton) return startMock(Number(startMockButton.dataset.startMock), Number(startMockButton.dataset.minutes) || null);
     const hit = event.target.closest("[data-open-search]");
     if (hit) {
       const index = Number(hit.dataset.openSearch);
@@ -940,6 +1753,8 @@
     }
     if (action === "open-prediction") {
       ui.predictionOpen = true;
+      ui.sprintSetupOpen = false;
+      ui.mockSetupOpen = false;
       return render();
     }
     if (action === "close-prediction") {
@@ -955,10 +1770,118 @@
       ui.fontOpen = false;
       return render();
     }
+    if (action === "review-queue") return startReviewQueue();
+    if (action === "open-sprint-setup") {
+      ui.sprintSetupOpen = true;
+      ui.mockSetupOpen = false;
+      ui.predictionOpen = false;
+      return render();
+    }
+    if (action === "close-sprint-setup") {
+      ui.sprintSetupOpen = false;
+      return render();
+    }
+    if (action === "open-mock-setup") {
+      ui.mockSetupOpen = true;
+      ui.sprintSetupOpen = false;
+      ui.predictionOpen = false;
+      return render();
+    }
+    if (action === "close-mock-setup") {
+      ui.mockSetupOpen = false;
+      return render();
+    }
+    if (action === "resume-mock") return resumeMock();
+    if (action === "mock-exit") {
+      ui.view = "home";
+      ui.mockSheetOpen = false;
+      render();
+      return;
+    }
+    if (action === "mock-prev") return mockMove(-1);
+    if (action === "mock-next") return mockMove(1);
+    if (action === "open-mock-sheet") {
+      ui.mockSheetOpen = true;
+      return render();
+    }
+    if (action === "close-mock-sheet") {
+      ui.mockSheetOpen = false;
+      return render();
+    }
+    if (action === "request-submit-mock") return requestSubmitMock();
+    if (action === "mock-self-right" || action === "mock-self-wrong") {
+      return resolveMockFill(Number(actionEl.dataset.index), action === "mock-self-right");
+    }
+    if (action === "set-reason") {
+      const q = currentQuestion();
+      if (!q) return;
+      const note = ensureNote(q.index);
+      note.reason = note.reason === actionEl.dataset.reason ? "" : actionEl.dataset.reason;
+      note.updatedAt = Date.now();
+      if (!note.reason && !note.text) delete state.notes[q.index];
+      saveState();
+      const y = document.querySelector(".practice-content")?.scrollTop || 0;
+      render();
+      requestAnimationFrame(() => {
+        const content = document.querySelector(".practice-content");
+        if (content) content.scrollTop = y;
+      });
+      return;
+    }
+    if (action === "open-reason-filter") {
+      ui.reasonFilterOpen = true;
+      return render();
+    }
+    if (action === "close-reason-filter") {
+      ui.reasonFilterOpen = false;
+      return render();
+    }
+    if (action === "set-wrong-filter") {
+      const value = actionEl.dataset.reason;
+      ui.wrongFilter = value;
+      ui.reasonFilterOpen = false;
+      const ids = wrongIndices().filter(index => {
+        const reason = state.notes[index]?.reason;
+        if (value === "all") return true;
+        if (value === "none") return !REASONS.includes(reason);
+        return reason === value;
+      });
+      if (!ids.length) {
+        toast("这个错因下暂时没有错题");
+        return render();
+      }
+      return startSession("wrong", ids, 0, "错题本");
+    }
+    if (action === "toggle-haptics") {
+      state.feedback.haptics = !state.feedback.haptics;
+      saveState();
+      render();
+      toast(`振动反馈已${state.feedback.haptics ? "开启" : "关闭"}`);
+      return;
+    }
+    if (action === "toggle-sounds") {
+      state.feedback.sounds = !state.feedback.sounds;
+      saveState();
+      render();
+      toast(`提示音效已${state.feedback.sounds ? "开启" : "关闭"}`);
+      return;
+    }
+    if (action === "test-feedback-right") {
+      triggerAnswerFeedback(true, true);
+      return;
+    }
+    if (action === "test-feedback-wrong") {
+      triggerAnswerFeedback(false, true);
+      return;
+    }
     if (action === "overlay-close" && event.target.classList.contains("sheet-overlay")) {
       ui.sheetOpen = false;
       ui.fontOpen = false;
       ui.predictionOpen = false;
+      ui.sprintSetupOpen = false;
+      ui.mockSetupOpen = false;
+      ui.mockSheetOpen = false;
+      ui.reasonFilterOpen = false;
       return render();
     }
     if (action === "submit") return submitCurrent();
@@ -984,9 +1907,28 @@
   }
 
   function handleInput(event) {
+    const noteInput = event.target.closest("[data-note-index]");
+    if (noteInput) {
+      const index = Number(noteInput.dataset.noteIndex);
+      const note = ensureNote(index);
+      note.text = noteInput.value.slice(0, 200);
+      note.updatedAt = Date.now();
+      if (!note.reason && !note.text) delete state.notes[index];
+      saveState();
+      return;
+    }
     const input = event.target.closest("[data-fill-index]");
-    if (!input || !ui.session) return;
+    if (!input) return;
     const i = Number(input.dataset.fillIndex);
+    if (ui.view === "mock" && state.activeMock) {
+      const q = mockCurrentQuestion();
+      const values = Array.from({ length: q.blanks }, (_, pos) => mockValuesFor(q.index)[pos] || "");
+      values[i] = input.value;
+      state.activeMock.answers[q.index] = values;
+      saveState();
+      return;
+    }
+    if (!ui.session) return;
     ui.session.fillValues[i] = input.value;
     const button = document.querySelector('[data-action="submit"]');
     if (button) {
@@ -996,25 +1938,37 @@
   }
 
   function handleKey(event) {
-    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen)) {
+    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen || ui.sprintSetupOpen || ui.mockSetupOpen || ui.mockSheetOpen || ui.reasonFilterOpen)) {
       ui.sheetOpen = false;
       ui.fontOpen = false;
       ui.predictionOpen = false;
+      ui.sprintSetupOpen = false;
+      ui.mockSetupOpen = false;
+      ui.mockSheetOpen = false;
+      ui.reasonFilterOpen = false;
       render();
     }
   }
 
   async function boot() {
     try {
-      const [bankResponse, answerResponse] = await Promise.all([
+      const [bankResponse, answerResponse, topicResponse] = await Promise.all([
         fetch("./data/questions.min.json"),
         fetch("./data/official-answers.min.json"),
+        fetch("./data/topics.min.json"),
       ]);
-      if (!bankResponse.ok || !answerResponse.ok) throw new Error("题库文件加载失败");
-      [bank, official] = await Promise.all([bankResponse.json(), answerResponse.json()]);
+      if (!bankResponse.ok || !answerResponse.ok || !topicResponse.ok) throw new Error("题库文件加载失败");
+      [bank, official, topicBank] = await Promise.all([bankResponse.json(), answerResponse.json(), topicResponse.json()]);
       questions = bank.questions;
       byIndex = new Map(questions.map(q => [q.index, q]));
       if (questions.length !== TOTAL || Object.keys(official.answers).length !== TOTAL) throw new Error("题库校验失败");
+      const topicIds = new Set(topicBank.topics.map(topic => topic.id));
+      questionTopics = new Map();
+      for (const q of questions) {
+        const topic = topicBank.questionTopics[String(q.index)];
+        if (!topicIds.has(topic)) throw new Error(`题目 ${q.index} 缺少章节标签`);
+        questionTopics.set(q.index, topic);
+      }
       // Drop any stale or malformed local records without touching valid progress.
       for (const key of Object.keys(state.records)) if (!byIndex.has(Number(key))) delete state.records[key];
       state.favorites = [...new Set(state.favorites.filter(i => byIndex.has(i)))];
