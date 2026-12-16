@@ -352,6 +352,13 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(143, 41, 56,
 .exam-plan-card.sprint .exam-count strong { color: var(--wine); }
 .exam-plan-card.sprint .exam-plan-copy > span { background: var(--wine-wash); color: var(--wine); }
 .exam-plan-card.sprint .exam-plan-copy p { color: #765257; }
+.exam-plan-card.rescue { background: radial-gradient(circle at 95% 5%, rgba(255,255,255,.24), transparent 8rem), linear-gradient(145deg, #9f3443, #742131); border-color: rgba(111,31,45,.35); color: #fff7ed; box-shadow: 0 9px 22px rgba(122, 38, 53, .22); }
+.exam-plan-card.rescue .exam-count { border-color: rgba(255,255,255,.2); }
+.exam-plan-card.rescue .exam-count > span,.exam-plan-card.rescue .exam-count em { color: #f3d4bf; }
+.exam-plan-card.rescue .exam-count strong { color: #ffe2a3; }
+.exam-plan-card.rescue .exam-plan-copy > span { background: rgba(255,230,180,.18); color: #ffe0a6; }
+.exam-plan-card.rescue .exam-plan-copy p { color: #fff0e2; }
+.exam-plan-card.rescue .exam-edit { background: rgba(255,255,255,.14); color: #ffe4bf; }
 .exam-plan-card.today,.exam-plan-card.expired { background: #f3ece2; border-color: var(--line); }
 .exam-plan-card.today .exam-count strong,.exam-plan-card.expired .exam-count strong { color: var(--ink-soft); }
 .exam-plan-card.unset { border: 1px dashed rgba(117, 87, 53, .26); background: rgba(255,253,248,.74); cursor: pointer; text-align: left; }

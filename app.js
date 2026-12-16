@@ -277,9 +277,17 @@
   }
 
   function examAdjustedDue(normalDueAt, fromAt) {
-    const finalRecall = finalRecallAt();
-    if (finalRecall && finalRecall > fromAt + 6 * 60 * MINUTE_MS && normalDueAt > finalRecall) return finalRecall;
-    return normalDueAt;
+    const examDate = parseDateKey(state.examDate);
+    const examStart = examDate?.getTime();
+    if (!examStart) return normalDueAt;
+    const fromDay = new Date(fromAt);
+    fromDay.setHours(0, 0, 0, 0);
+    const daysLeft = daysBetweenLocal(fromDay, examDate);
+    if (daysLeft < 0) return normalDueAt;
+    let recallTarget = finalRecallAt();
+    const quickRecall = fromAt + 45 * MINUTE_MS;
+    if (recallTarget <= fromAt + REVIEW_INTERVALS[0]) recallTarget = quickRecall;
+    return normalDueAt > recallTarget ? recallTarget : normalDueAt;
   }
 
   function rescheduleReviewsForExam() {
@@ -306,6 +314,9 @@
     } else if (daysLeft === 0) {
       phase = "today";
       phaseLabel = "今天考试";
+    } else if (daysLeft <= 2) {
+      phase = "rescue";
+      phaseLabel = "极限抢救";
     } else if (daysLeft <= NEW_QUESTION_BUFFER_DAYS) {
       phase = "sprint";
       phaseLabel = "考前冲刺";
@@ -319,9 +330,11 @@
     if (daysLeft < 0) advice = "考试日期已经过去，点右上角更新下一次考试日期。";
     else if (daysLeft === 0) advice = "今天考试。只快速回看错题笔记和已掌握题，不再开新题。";
     else if (unseen === 0) advice = "571 题新题已经全部练过。接下来按待复习节奏回看，并用限时模考保持题感。";
+    else if (daysLeft <= 2) advice = `只剩 ${daysLeft} 天，还有 ${unseen} 题没练。不要再平均刷完题库：先看错题笔记与待复习，再做一套模考找盲区；智能冲刺已切换为复习优先。`;
+    else if (daysLeft <= NEW_QUESTION_BUFFER_DAYS && dailyNew > 60) advice = `只剩 ${daysLeft} 天，还有 ${unseen} 题未练，不适合平均硬刷。建议用智能冲刺抓到期复习和薄弱点，再用模考核查盲区，新题只补重点。`;
     else if (daysLeft > NEW_QUESTION_BUFFER_DAYS && dailyNew > 60) advice = `距考试只剩 ${daysLeft} 天，还有 ${unseen} 题未练。现在不适合平均硬刷，建议先用智能冲刺抓薄弱点和到期复习，再用模考查漏。`;
     else if (daysLeft > NEW_QUESTION_BUFFER_DAYS) advice = `还有 ${unseen} 题未练。建议每天新练约 ${dailyNew} 题，把新题收尾安排在考前一周，最后 7 天主攻复习和模考。`;
-    else advice = `进入考前冲刺：还有 ${unseen} 题未练。若想刷完，每天约 ${dailyNew} 题；更建议优先待复习、错题和全真模考，量力补新题。`;
+    else advice = `进入考前冲刺：还有 ${unseen} 题未练。建议每天新练约 ${dailyNew} 题，同时保证待复习和一套模考，不必机械追求全部刷完。`;
     return {
       dateKey: state.examDate,
       daysLeft,
@@ -558,10 +571,13 @@
 
   function buildSprint(count) {
     const pred = prediction();
+    const exam = examInfo();
     const weakSet = new Set(pred.weakTopics);
     const topicRank = new Map(pred.topics.map((topic, i) => [topic.id, i]));
-    const dueQuota = Math.floor(count * 0.5);
-    const newQuota = Math.floor(count * 0.3);
+    const rescue = exam && exam.daysLeft >= 0 && exam.daysLeft <= 2;
+    const finalWeek = exam && exam.daysLeft >= 0 && exam.daysLeft <= 7;
+    const dueQuota = Math.floor(count * (rescue ? 0.7 : finalWeek ? 0.6 : 0.5));
+    const newQuota = exam?.unseen === 0 ? 0 : Math.floor(count * (rescue ? 0.2 : finalWeek ? 0.2 : 0.3));
     const reinforceQuota = count - dueQuota - newQuota;
     const indices = [];
     const reasons = {};
@@ -1209,11 +1225,15 @@
   }
 
   function renderSprintSetup() {
+    const exam = examInfo();
+    const rescue = exam && exam.daysLeft >= 0 && exam.daysLeft <= 2;
+    const finalWeek = exam && exam.daysLeft >= 0 && exam.daysLeft <= 7;
+    const composition = rescue ? "70% 到期/错题复习、20% 薄弱章节新题、10% 巩固" : finalWeek ? "60% 到期复习、20% 薄弱新题、20% 巩固" : "50% 到期复习、30% 薄弱章节新题、20% 巩固";
     return `<div class="sheet-overlay" data-action="overlay-close">
       <section class="sheet setup-sheet" role="dialog" aria-modal="true" aria-label="智能冲刺设置">
         <div class="sheet-grabber"></div>
         <div class="sheet-head"><h2>智能冲刺</h2><button class="sheet-close" data-action="close-sprint-setup" aria-label="关闭智能冲刺设置">×</button></div>
-        <p class="setup-lead">系统只做一件事：把最容易提分的题排到你面前。每次约 <b>50% 到期复习、30% 薄弱章节新题、20% 巩固题</b>。</p>
+        <p class="setup-lead">系统只做一件事：把最容易提分的题排到你面前。${rescue ? "<b>考前极限抢救模式：</b>" : finalWeek ? "<b>考前一周模式：</b>" : ""}每次约 <b>${composition}</b>。</p>
         <div class="sprint-options">
           ${[[10, "快速热身", "约 5–8 分钟"], [20, "标准冲刺", "约 10–15 分钟"], [30, "加量训练", "约 15–25 分钟"]].map(([count, label, time]) => `<button data-start-sprint="${count}"><span><b>${count}</b><small>题</small></span><div><strong>${label}</strong><small>${time}</small></div>${ICON.chevronRight}</button>`).join("")}
         </div>
