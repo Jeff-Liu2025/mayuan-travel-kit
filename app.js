@@ -8,6 +8,8 @@
   const MINUTE_MS = 60 * 1000;
   const REVIEW_INTERVALS = [10 * MINUTE_MS, DAY_MS, 3 * DAY_MS, 7 * DAY_MS, 14 * DAY_MS];
   const REVIEW_LABELS = ["刚答错", "初步记住", "短期巩固", "长期巩固", "已掌握"];
+  const NEW_QUESTION_BUFFER_DAYS = 7;
+  const FINAL_RECALL_BUFFER_DAYS = 2;
   const REASONS = ["概念不熟", "审题不清", "易混选项", "记忆偏差", "其他"];
   const MOCK_PRESETS = [
     { count: 20, minutes: 12, label: "快速热身" },
@@ -72,6 +74,8 @@
     installDismissed: false,
     fontSize: "medium",
     feedback: { haptics: true, sounds: false },
+    examDate: null,
+    examSetupDismissed: false,
     notes: {},
     mockHistory: [],
     activeMock: null,
@@ -88,6 +92,8 @@
         records: parsed.records && typeof parsed.records === "object" ? parsed.records : {},
         favorites: Array.isArray(parsed.favorites) ? parsed.favorites.filter(Number.isInteger) : [],
         fontSize: FONT_VALUES.has(parsed.fontSize) ? parsed.fontSize : "medium",
+        examDate: typeof parsed.examDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.examDate) ? parsed.examDate : null,
+        examSetupDismissed: parsed.examSetupDismissed === true,
         feedback: {
           haptics: parsed.feedback?.haptics !== false,
           sounds: parsed.feedback?.sounds === true,
@@ -147,6 +153,7 @@
     mockSheetOpen: false,
     wrongFilter: "all",
     reasonFilterOpen: false,
+    examSetupOpen: false,
   };
 
   function applyPreferences() {
@@ -238,6 +245,95 @@
     return d.getTime();
   }
 
+  function parseDateKey(key) {
+    if (typeof key !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(key)) return null;
+    const [year, month, day] = key.split("-").map(Number);
+    const date = new Date(year, month - 1, day, 0, 0, 0, 0);
+    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+    return date;
+  }
+
+  function dateKeyOf(date = new Date()) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  }
+
+  function daysBetweenLocal(fromDate, toDate) {
+    const a = Date.UTC(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
+    const b = Date.UTC(toDate.getFullYear(), toDate.getMonth(), toDate.getDate());
+    return Math.round((b - a) / DAY_MS);
+  }
+
+  function examStartAt() {
+    return parseDateKey(state.examDate)?.getTime() || null;
+  }
+
+  function finalRecallAt() {
+    const exam = examStartAt();
+    if (!exam) return null;
+    const date = new Date(exam);
+    date.setDate(date.getDate() - FINAL_RECALL_BUFFER_DAYS);
+    date.setHours(19, 0, 0, 0);
+    return date.getTime();
+  }
+
+  function examAdjustedDue(normalDueAt, fromAt) {
+    const finalRecall = finalRecallAt();
+    if (finalRecall && finalRecall > fromAt + 6 * 60 * MINUTE_MS && normalDueAt > finalRecall) return finalRecall;
+    return normalDueAt;
+  }
+
+  function rescheduleReviewsForExam() {
+    for (const record of Object.values(state.records)) {
+      if (!record?.review) continue;
+      const base = Number(record.review.updatedAt) || Date.parse(record.lastAt) || Date.now();
+      const interval = REVIEW_INTERVALS[Math.max(0, Math.min(4, record.review.stage))];
+      record.review.dueAt = examAdjustedDue(base + interval, base);
+    }
+  }
+
+  function examInfo(now = Date.now()) {
+    const examDate = parseDateKey(state.examDate);
+    if (!examDate) return null;
+    const today = new Date(now);
+    today.setHours(0, 0, 0, 0);
+    const daysLeft = daysBetweenLocal(today, examDate);
+    const unseen = questions.filter(q => !(state.records[q.index]?.attempts > 0)).length;
+    let phase = "steady";
+    let phaseLabel = "打基础";
+    if (daysLeft < 0) {
+      phase = "expired";
+      phaseLabel = "待更新";
+    } else if (daysLeft === 0) {
+      phase = "today";
+      phaseLabel = "今天考试";
+    } else if (daysLeft <= NEW_QUESTION_BUFFER_DAYS) {
+      phase = "sprint";
+      phaseLabel = "考前冲刺";
+    } else if (daysLeft <= 21) {
+      phase = "build";
+      phaseLabel = "记忆加固";
+    }
+    const studyDays = daysLeft > 0 ? (daysLeft > NEW_QUESTION_BUFFER_DAYS ? daysLeft - NEW_QUESTION_BUFFER_DAYS : daysLeft) : 0;
+    const dailyNew = unseen > 0 && studyDays > 0 ? Math.ceil(unseen / studyDays) : 0;
+    let advice;
+    if (daysLeft < 0) advice = "考试日期已经过去，点右上角更新下一次考试日期。";
+    else if (daysLeft === 0) advice = "今天考试。只快速回看错题笔记和已掌握题，不再开新题。";
+    else if (unseen === 0) advice = "571 题新题已经全部练过。接下来按待复习节奏回看，并用限时模考保持题感。";
+    else if (daysLeft > NEW_QUESTION_BUFFER_DAYS && dailyNew > 60) advice = `距考试只剩 ${daysLeft} 天，还有 ${unseen} 题未练。现在不适合平均硬刷，建议先用智能冲刺抓薄弱点和到期复习，再用模考查漏。`;
+    else if (daysLeft > NEW_QUESTION_BUFFER_DAYS) advice = `还有 ${unseen} 题未练。建议每天新练约 ${dailyNew} 题，把新题收尾安排在考前一周，最后 7 天主攻复习和模考。`;
+    else advice = `进入考前冲刺：还有 ${unseen} 题未练。若想刷完，每天约 ${dailyNew} 题；更建议优先待复习、错题和全真模考，量力补新题。`;
+    return {
+      dateKey: state.examDate,
+      daysLeft,
+      unseen,
+      dailyNew,
+      phase,
+      phaseLabel,
+      advice,
+      dateLabel: examDate.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" }),
+    };
+  }
+
   function formatClock(totalSeconds) {
     const s = Math.max(0, Math.floor(totalSeconds));
     const h = Math.floor(s / 3600);
@@ -261,9 +357,10 @@
     } else {
       stage = 0;
     }
+    const normalDueAt = at + REVIEW_INTERVALS[stage];
     record.review = {
       stage,
-      dueAt: at + REVIEW_INTERVALS[stage],
+      dueAt: examAdjustedDue(normalDueAt, at),
       updatedAt: at,
       lapses: (old.lapses || 0) + (correct ? 0 : 1),
     };
@@ -583,6 +680,7 @@
     ui.mockSetupOpen = false;
     ui.mockSheetOpen = false;
     ui.reasonFilterOpen = false;
+    ui.examSetupOpen = false;
     stopMockTimer();
     window.scrollTo(0, 0);
     render();
@@ -599,6 +697,7 @@
     ui.mockSetupOpen = false;
     ui.mockSheetOpen = false;
     ui.reasonFilterOpen = false;
+    ui.examSetupOpen = false;
     window.scrollTo(0, 0);
     render();
   }
@@ -963,6 +1062,7 @@
   function renderHome() {
     const st = stats();
     const pred = prediction();
+    const exam = examInfo();
     const next = nextUnanswered(state.lastIndex || 1);
     const pct = Math.round((st.answered / TOTAL) * 100);
     const favoriteCount = favoriteIndices().length;
@@ -1013,6 +1113,14 @@
               <span class="continue-copy"><strong>${continueTitle}</strong><p>${continueSub}</p></span>
               <span class="round-arrow">${ICON.arrowRight}</span>
             </button>
+
+            ${exam ? `<section class="exam-plan-card ${exam.phase}">
+              <div class="exam-count"><span>${exam.daysLeft < 0 ? "已超过考试日" : "距离考试"}</span><strong>${exam.daysLeft < 0 ? `-${Math.abs(exam.daysLeft)}` : exam.daysLeft}<small>天</small></strong><em>${escapeHtml(exam.dateLabel)}</em></div>
+              <div class="exam-plan-copy"><span>${exam.phaseLabel}</span><p>${escapeHtml(exam.advice)}</p></div>
+              <button class="exam-edit" data-action="open-exam-setup" aria-label="修改考试日期">${ICON.note}<span>改日期</span></button>
+            </section>` : `<button class="exam-plan-card unset" data-action="open-exam-setup">
+              <span class="exam-setup-icon">${ICON.clock}</span><span><strong>设置考试日期</strong><small>按剩余天数安排新题、复习和最后冲刺，避免太早刷完又遗忘</small></span>${ICON.chevronRight}
+            </button>`}
 
             <button class="forecast-card ${pred.unlocked ? "is-ready" : "is-locked"}" data-action="open-prediction">
               <span class="forecast-top">
@@ -1096,6 +1204,7 @@
         ${ui.predictionOpen ? renderPredictionSheet(pred) : ""}
         ${ui.sprintSetupOpen ? renderSprintSetup() : ""}
         ${ui.mockSetupOpen ? renderMockSetup() : ""}
+        ${ui.examSetupOpen ? renderExamSetupSheet() : ""}
       </div>`;
   }
 
@@ -1135,6 +1244,27 @@
         </div>
         ${history.length ? `<div class="mock-mini-history"><div><strong>最近模考</strong><span>保留最近 ${history.length} 次</span></div><div class="mock-history-row">${history.slice(0, 3).map(item => `<span><b>${item.score}</b><small>${item.preset}题 · ${new Date(item.date).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })}</small></span>`).join("")}</div></div>` : ""}
         <div class="setup-note"><span>${ICON.timer}</span><p>计时在后台继续。中途退出会保留试卷和截止时间；到点自动交卷，未作答题按错题处理。全真模考建议在安静环境一次完成。</p></div>
+      </section>
+    </div>`;
+  }
+
+  function renderExamSetupSheet() {
+    const today = dateKeyOf(new Date());
+    return `<div class="sheet-overlay" data-action="overlay-close">
+      <section class="sheet exam-setup-sheet" role="dialog" aria-modal="true" aria-label="设置考试日期">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head"><h2>${state.examDate ? "调整备考节奏" : "你还有多久考试？"}</h2><button class="sheet-close" data-action="close-exam-setup" aria-label="稍后设置">×</button></div>
+        <p class="setup-lead">日期只保存在这台设备，用来计算倒计时、每日新题建议和考前回忆时间，不会上传。</p>
+        <label class="exam-date-field"><span>期末考试日期</span><input id="examDateInput" type="date" min="${today}" value="${state.examDate || ""}"></label>
+        <div class="exam-date-preview" id="examDatePreview">${state.examDate ? `已设置：${parseDateKey(state.examDate)?.toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "short" })}` : "选择今天或之后的日期"}</div>
+        <div class="exam-plan-rules">
+          <div><b>常规阶段</b><span>按剩余未练题量均摊每日新题，不再盲目抢跑。</span></div>
+          <div><b>考前 7 天</b><span>新题收尾，把时间让给待复习、错题和全真模考。</span></div>
+          <div><b>考前 2 天 19:00</b><span>把尚未安排到考前复习的题，集中安排一次记忆回收。</span></div>
+        </div>
+        <button class="btn btn-primary" data-action="save-exam-date">保存考试日期 ${ICON.check}</button>
+        ${state.examDate ? `<button class="btn exam-clear-btn" data-action="clear-exam-date">清除考试日期</button>` : ""}
+        <button class="exam-later-btn" data-action="close-exam-setup">先不设置，继续自由刷题</button>
       </section>
     </div>`;
   }
@@ -1751,6 +1881,47 @@
       ui.sheetOpen = false;
       return render();
     }
+    if (action === "open-exam-setup") {
+      ui.examSetupOpen = true;
+      ui.predictionOpen = false;
+      ui.sprintSetupOpen = false;
+      ui.mockSetupOpen = false;
+      return render();
+    }
+    if (action === "close-exam-setup") {
+      ui.examSetupOpen = false;
+      state.examSetupDismissed = true;
+      saveState();
+      return render();
+    }
+    if (action === "save-exam-date") {
+      const value = document.getElementById("examDateInput")?.value || "";
+      const date = parseDateKey(value);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      if (!date || date < today) {
+        toast("请选择今天或之后的考试日期");
+        return;
+      }
+      state.examDate = value;
+      state.examSetupDismissed = true;
+      rescheduleReviewsForExam();
+      saveState();
+      ui.examSetupOpen = false;
+      render();
+      toast(`已设置考试日期：${date.toLocaleDateString("zh-CN", { month: "long", day: "numeric" })}`);
+      return;
+    }
+    if (action === "clear-exam-date") {
+      state.examDate = null;
+      state.examSetupDismissed = true;
+      rescheduleReviewsForExam();
+      saveState();
+      ui.examSetupOpen = false;
+      render();
+      toast("已清除考试日期");
+      return;
+    }
     if (action === "open-prediction") {
       ui.predictionOpen = true;
       ui.sprintSetupOpen = false;
@@ -1875,6 +2046,10 @@
       return;
     }
     if (action === "overlay-close" && event.target.classList.contains("sheet-overlay")) {
+      if (ui.examSetupOpen) {
+        state.examSetupDismissed = true;
+        saveState();
+      }
       ui.sheetOpen = false;
       ui.fontOpen = false;
       ui.predictionOpen = false;
@@ -1882,6 +2057,7 @@
       ui.mockSetupOpen = false;
       ui.mockSheetOpen = false;
       ui.reasonFilterOpen = false;
+      ui.examSetupOpen = false;
       return render();
     }
     if (action === "submit") return submitCurrent();
@@ -1907,6 +2083,23 @@
   }
 
   function handleInput(event) {
+    if (event.target.id === "examDateInput") {
+      const preview = document.getElementById("examDatePreview");
+      const date = parseDateKey(event.target.value);
+      if (!preview) return;
+      if (!date) {
+        preview.textContent = "选择今天或之后的日期";
+        return;
+      }
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const days = daysBetweenLocal(today, date);
+      if (days < 0) preview.textContent = "这个日期已经过去，请重新选择";
+      else if (days === 0) preview.textContent = "就是今天 · 只回看错题笔记，不再开新题";
+      else if (days <= 7) preview.textContent = `距考试 ${days} 天 · 进入考前冲刺，优先复习、错题和模考`;
+      else preview.textContent = `距考试 ${days} 天 · 新题建议最晚在考前 7 天收尾`;
+      return;
+    }
     const noteInput = event.target.closest("[data-note-index]");
     if (noteInput) {
       const index = Number(noteInput.dataset.noteIndex);
@@ -1938,7 +2131,11 @@
   }
 
   function handleKey(event) {
-    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen || ui.sprintSetupOpen || ui.mockSetupOpen || ui.mockSheetOpen || ui.reasonFilterOpen)) {
+    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen || ui.sprintSetupOpen || ui.mockSetupOpen || ui.mockSheetOpen || ui.reasonFilterOpen || ui.examSetupOpen)) {
+      if (ui.examSetupOpen) {
+        state.examSetupDismissed = true;
+        saveState();
+      }
       ui.sheetOpen = false;
       ui.fontOpen = false;
       ui.predictionOpen = false;
@@ -1946,6 +2143,7 @@
       ui.mockSetupOpen = false;
       ui.mockSheetOpen = false;
       ui.reasonFilterOpen = false;
+      ui.examSetupOpen = false;
       render();
     }
   }
@@ -1972,6 +2170,7 @@
       // Drop any stale or malformed local records without touching valid progress.
       for (const key of Object.keys(state.records)) if (!byIndex.has(Number(key))) delete state.records[key];
       state.favorites = [...new Set(state.favorites.filter(i => byIndex.has(i)))];
+      if (!state.examDate && !state.examSetupDismissed) ui.examSetupOpen = true;
       render();
     } catch (error) {
       console.error(error);

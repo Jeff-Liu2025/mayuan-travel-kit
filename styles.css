@@ -329,6 +329,52 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(143, 41, 56,
 .footer-dots button::after { content: ""; position: absolute; inset: 6px 3px; border-radius: 5px; background: #d8cfc1; }
 .footer-dots button.current::after { background: var(--wine); width: 12px; left: 3px; }
 
+/* ---------- Exam countdown and pace ---------- */
+.exam-plan-card { width: 100%; margin-top: 13px; padding: 13px 13px 12px; border-radius: 21px; border: 1px solid rgba(73, 112, 87, .17); background: linear-gradient(145deg, #f8fbf4, #eef5e9); display: flex; align-items: center; gap: 12px; color: var(--ink); position: relative; box-shadow: 0 6px 17px rgba(58, 87, 58, .07); }
+.exam-count { flex: 0 0 85px; min-width: 0; padding-right: 11px; border-right: 1px solid rgba(72, 101, 72, .15); display: flex; flex-direction: column; align-items: center; }
+.exam-count > span { color: #657b66; font-size: 9.5px; font-weight: 700; letter-spacing: .06em; }
+.exam-count strong { color: #356a4c; font: 800 32px/1.15 var(--sans); letter-spacing: -.035em; margin-top: 2px; }
+.exam-count strong small { font-size: 11px; font-weight: 700; margin-left: 2px; letter-spacing: 0; }
+.exam-count em { margin-top: 2px; color: #718172; font-size: 9px; font-style: normal; white-space: nowrap; }
+.exam-plan-copy { flex: 1; min-width: 0; }
+.exam-plan-copy > span { display: inline-block; padding: 2px 7px; border-radius: 99px; background: rgba(55, 112, 78, .1); color: #397253; font-size: 9.5px; font-weight: 750; }
+.exam-plan-copy p { margin: 5px 0 0; color: #526457; font-size: 11px; line-height: 1.62; }
+.exam-edit { position: absolute; top: 9px; right: 9px; border: 0; background: rgba(255,255,255,.7); color: #677b69; border-radius: 99px; padding: 4px 7px; display: inline-flex; align-items: center; gap: 3px; font-size: 9px; cursor: pointer; }
+.exam-edit svg { width: 11px; height: 11px; }
+.exam-plan-card.build { background: linear-gradient(145deg, #fffaf0, #f8eedb); border-color: rgba(157, 112, 45, .17); }
+.exam-plan-card.build .exam-count { border-color: rgba(139, 100, 43, .15); }
+.exam-plan-card.build .exam-count strong { color: #9a681f; }
+.exam-plan-card.build .exam-count > span,.exam-plan-card.build .exam-count em { color: #8a765a; }
+.exam-plan-card.build .exam-plan-copy > span { background: rgba(161, 111, 37, .11); color: #8a5a15; }
+.exam-plan-card.build .exam-plan-copy p { color: #705e49; }
+.exam-plan-card.sprint { background: linear-gradient(145deg, #fff4f1, #fae7e3); border-color: rgba(164, 52, 65, .19); }
+.exam-plan-card.sprint .exam-count { border-color: rgba(156, 54, 65, .16); }
+.exam-plan-card.sprint .exam-count strong { color: var(--wine); }
+.exam-plan-card.sprint .exam-plan-copy > span { background: var(--wine-wash); color: var(--wine); }
+.exam-plan-card.sprint .exam-plan-copy p { color: #765257; }
+.exam-plan-card.today,.exam-plan-card.expired { background: #f3ece2; border-color: var(--line); }
+.exam-plan-card.today .exam-count strong,.exam-plan-card.expired .exam-count strong { color: var(--ink-soft); }
+.exam-plan-card.unset { border: 1px dashed rgba(117, 87, 53, .26); background: rgba(255,253,248,.74); cursor: pointer; text-align: left; }
+.exam-plan-card.unset:active { transform: scale(.988); }
+.exam-setup-icon { width: 39px; height: 39px; flex: 0 0 39px; border-radius: 13px; display: grid; place-items: center; background: var(--wine-wash); color: var(--wine); }
+.exam-setup-icon svg { width: 21px; height: 21px; }
+.exam-plan-card.unset > span:nth-child(2) { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.exam-plan-card.unset strong { font-size: 14px; }
+.exam-plan-card.unset small { color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+.exam-plan-card.unset > svg { width: 18px; height: 18px; flex: 0 0 18px; color: #a89c8d; }
+.exam-setup-sheet { max-height: 89vh; max-height: 89dvh; overflow-y: auto; }
+.exam-date-field { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.exam-date-field > span { color: var(--ink-soft); font-size: 11.5px; font-weight: 700; }
+.exam-date-field input { width: 100%; height: 50px; border: 1.5px solid rgba(80, 61, 45, .15); border-radius: 15px; background: #fffdf8; color: var(--ink); padding: 0 13px; font-size: 16px; font-weight: 650; outline: none; }
+.exam-date-field input:focus { border-color: var(--wine); box-shadow: 0 0 0 3px rgba(143,41,56,.06); }
+.exam-date-preview { margin-top: 9px; padding: 9px 11px; border-radius: 13px; background: var(--wine-wash); color: var(--wine); font-size: 11.5px; line-height: 1.55; font-weight: 650; }
+.exam-plan-rules { display: flex; flex-direction: column; gap: 6px; margin: 13px 0 14px; }
+.exam-plan-rules > div { display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; border-radius: 12px; background: rgba(239,231,216,.58); }
+.exam-plan-rules b { flex: 0 0 92px; color: var(--ink-soft); font-size: 10.5px; }
+.exam-plan-rules span { color: #766d62; font-size: 10.5px; line-height: 1.55; }
+.exam-clear-btn { width: 100%; margin-top: 7px; background: transparent; color: var(--muted); min-height: 40px; font-size: 12px; }
+.exam-later-btn { width: 100%; border: 0; background: transparent; color: #8a8175; padding: 10px 0 2px; font-size: 11.5px; cursor: pointer; }
+
 /* ---------- Score forecast ---------- */
 .forecast-card {
   position: relative; overflow: hidden; display: block; width: 100%; margin-top: 13px; padding: 16px 17px 12px;
