@@ -1,5 +1,5 @@
 /* Offline app shell for 马原 · 随身题库. Bump CACHE_VERSION when shipping assets. */
-const CACHE_VERSION = "mayuan-travel-kit-v1.2.10";
+const CACHE_VERSION = "mayuan-travel-kit-v1.2.11";
 const APP_SHELL = [
   "./",
   "./index.html",

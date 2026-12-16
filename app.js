@@ -157,6 +157,7 @@
     reasonFilterOpen: false,
     examSetupOpen: false,
     noteModeOpen: false,
+    feedbackOpen: false,
   };
 
   function applyPreferences() {
@@ -701,6 +702,7 @@
     ui.reasonFilterOpen = false;
     ui.examSetupOpen = false;
     ui.noteModeOpen = false;
+    ui.feedbackOpen = false;
     stopMockTimer();
     window.scrollTo(0, 0);
     render();
@@ -719,6 +721,7 @@
     ui.reasonFilterOpen = false;
     ui.examSetupOpen = false;
     ui.noteModeOpen = false;
+    ui.feedbackOpen = false;
     window.scrollTo(0, 0);
     render();
   }
@@ -1503,23 +1506,15 @@
 
   function renderFontSheet() {
     return `<div class="sheet-overlay font-overlay" data-action="overlay-close">
-      <section class="sheet font-sheet" role="dialog" aria-modal="true" aria-label="阅读与答题反馈设置">
+      <section class="sheet font-sheet" role="dialog" aria-modal="true" aria-label="刷题字体设置">
         <div class="sheet-grabber"></div>
-        <div class="sheet-head"><h2>阅读与答题反馈</h2><button class="sheet-close" data-action="close-font" aria-label="关闭阅读与反馈设置">×</button></div>
+        <div class="sheet-head"><h2>刷题字体</h2><button class="sheet-close" data-action="close-font" aria-label="关闭字体设置">×</button></div>
         <p class="font-lead">只调整刷题时的题干、选项、填空和答案文字；首页与学习记录不受影响。</p>
         <div class="font-preview"><span class="badge single">单选题</span><p>生产关系一定要适合生产力发展状况的规律。</p><div><i>A</i><span>生产力决定生产关系</span></div></div>
         <div class="font-grid" role="group" aria-label="选择字体大小">
           ${FONT_OPTIONS.map(([value, label]) => `<button class="${state.fontSize === value ? "active" : ""}" data-set-font="${value}" aria-pressed="${state.fontSize === value}"><span style="font-size:${{ small: 15, medium: 18, large: 21, xlarge: 24 }[value]}px">Aa</span><strong>${label}</strong></button>`).join("")}
         </div>
         <p class="font-current">当前：<b>${FONT_LABELS[state.fontSize]}</b>${state.fontSize === "xlarge" ? " · 答案较长时可在题卡内上下滑动" : " · 选好即可继续答题"}</p>
-        <div class="sheet-divider"></div>
-        <div class="feedback-sheet-title"><strong>答题反馈</strong><small>答对轻振一下＋上行提示音；答错双振＋下行提示音</small></div>
-        <div class="feedback-switches large">
-          <button class="${state.feedback.haptics ? "active" : ""}" data-action="toggle-haptics" aria-pressed="${state.feedback.haptics}">${ICON.vibrate}<span>振动反馈</span><b>${state.feedback.haptics ? "已开启" : "已关闭"}</b></button>
-          <button class="${state.feedback.sounds ? "active" : ""}" data-action="toggle-sounds" aria-pressed="${state.feedback.sounds}">${ICON.sound}<span>提示音效</span><b>${state.feedback.sounds ? "已开启" : "已关闭"}</b></button>
-        </div>
-        <div class="feedback-preview"><span>试听效果</span><button data-action="test-feedback-right">${ICON.sound}答对</button><button data-action="test-feedback-wrong">${ICON.sound}答错</button></div>
-        <button class="note-mode-entry" data-action="open-note-mode">${ICON.note}<span><strong>错因笔记模式</strong><small>${state.errorMode ? "已开启 · 点此管理" : "默认关闭 · 纯刷题模式"}</small></span>${ICON.chevronRight}</button>
         <button class="btn btn-primary" data-action="close-font">完成</button>
       </section>
     </div>`;
@@ -1539,6 +1534,28 @@
         ${noteCount ? `<p class="saved-note-count">本机已有 <b>${noteCount}</b> 道题的笔记；关闭模式只会隐藏，不会删除。</p>` : ""}
         <button class="btn ${state.errorMode ? "btn-ghost" : "btn-primary"} note-mode-toggle" data-action="toggle-error-mode">${state.errorMode ? "关闭，回到纯刷题" : "开启错因笔记模式"}</button>
         <button class="btn ${state.errorMode ? "btn-primary" : "btn-ghost"} note-mode-done" data-action="close-note-mode">完成</button>
+      </section>
+    </div>`;
+  }
+
+  function renderFeedbackSheet() {
+    const vibrateSupported = typeof navigator.vibrate === "function";
+    return `<div class="sheet-overlay feedback-overlay" data-action="overlay-close">
+      <section class="sheet feedback-sheet" role="dialog" aria-modal="true" aria-label="振动与提示音效设置">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head"><h2>振动与提示音效</h2><button class="sheet-close" data-action="close-feedback" aria-label="关闭振动与提示音效设置">×</button></div>
+        <p class="feedback-lead">答题后给你一个即时确认。振动和音效互相独立，可全关、只留一种或两种都开；所有音效都在本机实时合成，不需要联网或下载音频。</p>
+        <div class="feedback-patterns">
+          <div class="ok"><span>✓</span><div><strong>答对</strong><small>短振一下 · 上行双音 C5 → A5</small></div></div>
+          <div class="no"><span>×</span><div><strong>答错</strong><small>双振节律 · 下行双音 D♯4 → A♯3</small></div></div>
+        </div>
+        <div class="feedback-switches large">
+          <button class="${state.feedback.haptics ? "active" : ""}" data-action="toggle-haptics" aria-pressed="${state.feedback.haptics}">${ICON.vibrate}<span>振动反馈</span><b>${state.feedback.haptics ? "已开启" : "已关闭"}</b></button>
+          <button class="${state.feedback.sounds ? "active" : ""}" data-action="toggle-sounds" aria-pressed="${state.feedback.sounds}">${ICON.sound}<span>提示音效</span><b>${state.feedback.sounds ? "已开启" : "已关闭"}</b></button>
+        </div>
+        <div class="feedback-preview"><span>试听当前设置</span><button data-action="test-feedback-right">${ICON.sound}答对</button><button data-action="test-feedback-wrong">${ICON.sound}答错</button></div>
+        <div class="feedback-device-note ${vibrateSupported ? "supported" : "unsupported"}">${vibrateSupported ? "当前浏览器支持振动反馈。" : "当前浏览器不支持网页振动；iPhone Safari 通常也没有振动接口，可以单独开启提示音效。"}</div>
+        <button class="btn btn-primary" data-action="close-feedback">完成</button>
       </section>
     </div>`;
   }
@@ -1586,7 +1603,8 @@
           <div class="practice-heading"><strong>${escapeHtml(modeBadge)}</strong><small>${s.indices.length === TOTAL ? "2026秋马原 · 571题" : `本轮共 ${s.indices.length} 题 · 官方答案`}</small></div>
           <div class="practice-actions">
             <button class="icon-btn note-toggle ${state.errorMode ? "active" : ""}" data-action="open-note-mode" aria-label="错因笔记模式设置">${ICON.note}</button>
-            <button class="icon-btn font-toggle" data-action="open-font" aria-label="阅读与答题反馈设置">Aa</button>
+            <button class="icon-btn feedback-toggle ${state.feedback.haptics || state.feedback.sounds ? "active" : ""}" data-action="open-feedback" aria-label="振动与提示音效设置">${ICON.sound}</button>
+            <button class="icon-btn font-toggle" data-action="open-font" aria-label="刷题字体设置">Aa</button>
             <button class="icon-btn star ${starred ? "active" : ""}" data-action="toggle-star" aria-label="${starred ? "取消收藏" : "收藏这道题"}">${ICON.star}</button>
           </div>
         </header>
@@ -1615,6 +1633,7 @@
         ${ui.fontOpen ? renderFontSheet() : ""}
         ${ui.reasonFilterOpen ? renderReasonFilterSheet() : ""}
         ${ui.noteModeOpen ? renderNoteModeSheet() : ""}
+        ${ui.feedbackOpen ? renderFeedbackSheet() : ""}
       </main>
     </div>`;
   }
@@ -2049,10 +2068,22 @@
       ui.noteModeOpen = true;
       ui.fontOpen = false;
       ui.reasonFilterOpen = false;
+      ui.feedbackOpen = false;
       return render();
     }
     if (action === "close-note-mode") {
       ui.noteModeOpen = false;
+      return render();
+    }
+    if (action === "open-feedback") {
+      ui.feedbackOpen = true;
+      ui.fontOpen = false;
+      ui.noteModeOpen = false;
+      ui.sheetOpen = false;
+      return render();
+    }
+    if (action === "close-feedback") {
+      ui.feedbackOpen = false;
       return render();
     }
     if (action === "toggle-error-mode") {
@@ -2123,6 +2154,7 @@
       ui.reasonFilterOpen = false;
       ui.examSetupOpen = false;
       ui.noteModeOpen = false;
+      ui.feedbackOpen = false;
       return render();
     }
     if (action === "submit") return submitCurrent();
@@ -2196,7 +2228,7 @@
   }
 
   function handleKey(event) {
-    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen || ui.sprintSetupOpen || ui.mockSetupOpen || ui.mockSheetOpen || ui.reasonFilterOpen || ui.examSetupOpen || ui.noteModeOpen)) {
+    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen || ui.sprintSetupOpen || ui.mockSetupOpen || ui.mockSheetOpen || ui.reasonFilterOpen || ui.examSetupOpen || ui.noteModeOpen || ui.feedbackOpen)) {
       if (ui.examSetupOpen) {
         state.examSetupDismissed = true;
         saveState();
@@ -2210,6 +2242,7 @@
       ui.reasonFilterOpen = false;
       ui.examSetupOpen = false;
       ui.noteModeOpen = false;
+      ui.feedbackOpen = false;
       render();
     }
   }
