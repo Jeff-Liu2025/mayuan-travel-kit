@@ -212,6 +212,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(143, 41, 56,
 .icon-btn:active { transform: scale(.95); }
 .icon-btn svg { width: 21px; height: 21px; }
 .icon-btn.font-toggle { font-family: Georgia, "Times New Roman", var(--serif); font-weight: 800; font-size: 16px; letter-spacing: -.06em; }
+.icon-btn.note-toggle.active { color: var(--wine); background: var(--wine-wash); box-shadow: inset 0 0 0 1px rgba(143,41,56,.13), 0 2px 11px rgba(74,52,38,.055); }
 .icon-btn.star.active { color: #b77a16; background: #fff0d0; }
 .icon-btn.star.active svg { fill: currentColor; }
 .practice-heading { text-align: center; min-width: 0; flex: 1; }
@@ -527,6 +528,33 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(143, 41, 56,
 .feedback-preview button { border: 1px solid rgba(82, 62, 43, .13); background: #f6efe2; color: var(--ink-soft); border-radius: 99px; padding: 6px 10px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .feedback-preview button svg { width: 14px; height: 14px; }
 .feedback-preview button:active { background: var(--wine-wash); color: var(--wine); }
+.note-mode-entry { width: 100%; border: 1px solid var(--line); background: #f8f1e5; border-radius: 15px; padding: 10px 11px; margin-bottom: 10px; display: flex; align-items: center; gap: 9px; text-align: left; cursor: pointer; }
+.note-mode-entry > svg:first-child { width: 18px; height: 18px; flex: 0 0 18px; color: var(--wine); }
+.note-mode-entry > svg:last-child { width: 16px; height: 16px; flex: 0 0 16px; color: #a79b8d; }
+.note-mode-entry > span { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.note-mode-entry strong { font-size: 12.5px; color: var(--ink-soft); }
+.note-mode-entry small { font-size: 10px; color: var(--muted); margin-top: 1px; }
+.note-mode-sheet { max-height: 86vh; max-height: 86dvh; overflow-y: auto; overscroll-behavior: contain; }
+.note-mode-status { display: flex; align-items: center; gap: 11px; padding: 13px 14px; border-radius: 17px; margin-bottom: 12px; border: 1px solid var(--line); }
+.note-mode-status > span { width: 39px; height: 39px; flex: 0 0 39px; border-radius: 13px; display: grid; place-items: center; }
+.note-mode-status svg { width: 21px; height: 21px; }
+.note-mode-status > div { display: flex; flex-direction: column; gap: 2px; }
+.note-mode-status strong { font-size: 14px; }
+.note-mode-status small { font-size: 10.5px; line-height: 1.55; color: var(--muted); }
+.note-mode-status.off { background: var(--green-wash); border-color: rgba(39,115,93,.15); }
+.note-mode-status.off > span { background: var(--green); color: white; }
+.note-mode-status.off strong { color: #20664f; }
+.note-mode-status.on { background: var(--wine-wash); border-color: rgba(143,41,56,.15); }
+.note-mode-status.on > span { background: var(--wine); color: white; }
+.note-mode-status.on strong { color: var(--wine); }
+.mode-compare { display: flex; flex-direction: column; gap: 7px; }
+.mode-compare > div { display: flex; align-items: flex-start; gap: 9px; padding: 9px 10px; border-radius: 13px; background: rgba(239,231,216,.58); }
+.mode-compare b { flex: 0 0 50px; font-size: 10.5px; color: var(--ink-soft); }
+.mode-compare span { color: #756c61; font-size: 10.5px; line-height: 1.65; }
+.saved-note-count { margin: 10px 2px 0; padding: 8px 10px; border-radius: 11px; background: #f6eee1; color: #756a5e; font-size: 10.5px; line-height: 1.55; }
+.saved-note-count b { color: var(--wine); }
+.note-mode-toggle { width: 100%; margin-top: 14px; }
+.note-mode-done { width: 100%; margin-top: 7px; }
 
 /* ---------- Sprint toolkit ---------- */
 .sprint-tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }

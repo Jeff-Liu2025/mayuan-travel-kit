@@ -74,6 +74,7 @@
     installDismissed: false,
     fontSize: "medium",
     feedback: { haptics: true, sounds: false },
+    errorMode: false,
     examDate: null,
     examSetupDismissed: false,
     notes: {},
@@ -98,6 +99,7 @@
           haptics: parsed.feedback?.haptics !== false,
           sounds: parsed.feedback?.sounds === true,
         },
+        errorMode: parsed.errorMode === true,
         notes: parsed.notes && typeof parsed.notes === "object" ? parsed.notes : {},
         mockHistory: Array.isArray(parsed.mockHistory) ? parsed.mockHistory.slice(-10) : [],
         activeMock: parsed.activeMock && typeof parsed.activeMock === "object" ? parsed.activeMock : null,
@@ -154,6 +156,7 @@
     wrongFilter: "all",
     reasonFilterOpen: false,
     examSetupOpen: false,
+    noteModeOpen: false,
   };
 
   function applyPreferences() {
@@ -697,6 +700,7 @@
     ui.mockSheetOpen = false;
     ui.reasonFilterOpen = false;
     ui.examSetupOpen = false;
+    ui.noteModeOpen = false;
     stopMockTimer();
     window.scrollTo(0, 0);
     render();
@@ -714,6 +718,7 @@
     ui.mockSheetOpen = false;
     ui.reasonFilterOpen = false;
     ui.examSetupOpen = false;
+    ui.noteModeOpen = false;
     window.scrollTo(0, 0);
     render();
   }
@@ -1441,7 +1446,7 @@
       ? `<div class="review-next">${ICON.clock}<span>记忆安排：<b>${REVIEW_LABELS[review.stage]}</b> · ${review.stage === 0 ? "约 10 分钟后" : formatSpan(review.dueAt - Date.now())}再复习</span></div>`
       : "";
     const note = state.notes[q.index] || { reason: "", text: "" };
-    const noteEditor = (!correct || pending) ? `<div class="note-editor">
+    const noteEditor = state.errorMode && (!correct || pending) ? `<div class="note-editor">
       <div class="note-title">${ICON.note}<strong>错因与笔记</strong><small>可选 · 下次复盘时重点看</small></div>
       <div class="reason-chips">${REASONS.map(reason => `<button class="${note.reason === reason ? "active" : ""}" data-action="set-reason" data-reason="${reason}" aria-pressed="${note.reason === reason}">${reason}</button>`).join("")}</div>
       <textarea class="note-input" data-note-index="${q.index}" maxlength="200" rows="2" placeholder="写一句提醒自己：为什么错、下次注意什么…">${escapeHtml(note.text || "")}</textarea>
@@ -1514,7 +1519,26 @@
           <button class="${state.feedback.sounds ? "active" : ""}" data-action="toggle-sounds" aria-pressed="${state.feedback.sounds}">${ICON.sound}<span>提示音效</span><b>${state.feedback.sounds ? "已开启" : "已关闭"}</b></button>
         </div>
         <div class="feedback-preview"><span>试听效果</span><button data-action="test-feedback-right">${ICON.sound}答对</button><button data-action="test-feedback-wrong">${ICON.sound}答错</button></div>
+        <button class="note-mode-entry" data-action="open-note-mode">${ICON.note}<span><strong>错因笔记模式</strong><small>${state.errorMode ? "已开启 · 点此管理" : "默认关闭 · 纯刷题模式"}</small></span>${ICON.chevronRight}</button>
         <button class="btn btn-primary" data-action="close-font">完成</button>
+      </section>
+    </div>`;
+  }
+
+  function renderNoteModeSheet() {
+    const noteCount = Object.keys(state.notes).length;
+    return `<div class="sheet-overlay note-mode-overlay" data-action="overlay-close">
+      <section class="sheet note-mode-sheet" role="dialog" aria-modal="true" aria-label="错因笔记模式">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head"><h2>错因笔记模式</h2><button class="sheet-close" data-action="close-note-mode" aria-label="关闭错因笔记设置">×</button></div>
+        <div class="note-mode-status ${state.errorMode ? "on" : "off"}"><span>${state.errorMode ? ICON.note : ICON.check}</span><div><strong>${state.errorMode ? "深度复盘模式已开启" : "当前是纯刷题模式"}</strong><small>${state.errorMode ? "答错后可记录错因与个人提醒，错题本支持按错因筛选。" : "答错后只看官方答案与复习安排，不出现任何笔记输入区域。"}</small></div></div>
+        <div class="mode-compare">
+          <div><b>关闭时</b><span>界面保持干净：没有错因标签、没有笔记框、没有错因筛选，适合只想刷题记答案的人。</span></div>
+          <div><b>开启时</b><span>答错后可一键选错因、写最多 200 字个人笔记；错题重做与背题时回看，错题本可按错因筛选。</span></div>
+        </div>
+        ${noteCount ? `<p class="saved-note-count">本机已有 <b>${noteCount}</b> 道题的笔记；关闭模式只会隐藏，不会删除。</p>` : ""}
+        <button class="btn ${state.errorMode ? "btn-ghost" : "btn-primary"} note-mode-toggle" data-action="toggle-error-mode">${state.errorMode ? "关闭，回到纯刷题" : "开启错因笔记模式"}</button>
+        <button class="btn ${state.errorMode ? "btn-primary" : "btn-ghost"} note-mode-done" data-action="close-note-mode">完成</button>
       </section>
     </div>`;
   }
@@ -1561,6 +1585,7 @@
           <button class="icon-btn" data-action="home" aria-label="返回首页">${ICON.chevronLeft}</button>
           <div class="practice-heading"><strong>${escapeHtml(modeBadge)}</strong><small>${s.indices.length === TOTAL ? "2026秋马原 · 571题" : `本轮共 ${s.indices.length} 题 · 官方答案`}</small></div>
           <div class="practice-actions">
+            <button class="icon-btn note-toggle ${state.errorMode ? "active" : ""}" data-action="open-note-mode" aria-label="错因笔记模式设置">${ICON.note}</button>
             <button class="icon-btn font-toggle" data-action="open-font" aria-label="阅读与答题反馈设置">Aa</button>
             <button class="icon-btn star ${starred ? "active" : ""}" data-action="toggle-star" aria-label="${starred ? "取消收藏" : "收藏这道题"}">${ICON.star}</button>
           </div>
@@ -1570,7 +1595,7 @@
           <div class="q-meta">
             <span class="badge ${typeClass}">${escapeHtml(q.typeLabel)}</span>
             ${sprintReasonLabel ? `<span class="badge sprint-reason ${sprintReason}">${sprintReasonLabel}</span>` : ""}
-            ${s.mode === "wrong" ? `<button class="wrong-filter-chip" data-action="open-reason-filter">${ICON.note}<span>${escapeHtml(wrongFilterLabel)}</span>${ICON.chevronRight}</button>` : ""}
+            ${s.mode === "wrong" && state.errorMode ? `<button class="wrong-filter-chip" data-action="open-reason-filter">${ICON.note}<span>${escapeHtml(wrongFilterLabel)}</span>${ICON.chevronRight}</button>` : ""}
             ${s.review ? `<span class="badge review">答案已展开</span>` : ""}
             <span class="q-origin">本轮 ${s.pos + 1}/${s.indices.length} · 原题库 #${q.index}</span>
           </div>
@@ -1579,7 +1604,7 @@
             ${isFill ? renderFill(q, ans, s) : renderOptions(q, ans, s)}
             ${(isMulti || isFill) && !revealed ? `<div class="submit-wrap"><button class="btn btn-primary" data-action="submit" ${canSubmit ? "" : "disabled"}>${submitText}</button></div>` : ""}
           </article>
-          ${s.review ? `<section class="review-answer"><div class="official-answer">${officialAnswerHtml(q, ans)}</div>${savedNote && (savedNote.reason || savedNote.text) ? `<div class="saved-note"><div><span>${ICON.note}</span><strong>我的错因笔记</strong>${savedNote.reason ? `<em>${escapeHtml(savedNote.reason)}</em>` : ""}</div>${savedNote.text ? `<p>${escapeHtml(savedNote.text)}</p>` : ""}</div>` : ""}</section>` : renderFeedback(q, ans, s)}
+          ${s.review ? `<section class="review-answer"><div class="official-answer">${officialAnswerHtml(q, ans)}</div>${state.errorMode && savedNote && (savedNote.reason || savedNote.text) ? `<div class="saved-note"><div><span>${ICON.note}</span><strong>我的错因笔记</strong>${savedNote.reason ? `<em>${escapeHtml(savedNote.reason)}</em>` : ""}</div>${savedNote.text ? `<p>${escapeHtml(savedNote.text)}</p>` : ""}</div>` : ""}</section>` : renderFeedback(q, ans, s)}
         </div>
         <footer class="practice-footer" aria-label="题目导航">
           <button class="footer-side" data-action="prev" ${s.pos === 0 ? "disabled" : ""} aria-label="上一题">${ICON.chevronLeft}<span>上一题</span></button>
@@ -1589,6 +1614,7 @@
         ${ui.sheetOpen ? renderSheet(s) : ""}
         ${ui.fontOpen ? renderFontSheet() : ""}
         ${ui.reasonFilterOpen ? renderReasonFilterSheet() : ""}
+        ${ui.noteModeOpen ? renderNoteModeSheet() : ""}
       </main>
     </div>`;
   }
@@ -2019,6 +2045,24 @@
       });
       return;
     }
+    if (action === "open-note-mode") {
+      ui.noteModeOpen = true;
+      ui.fontOpen = false;
+      ui.reasonFilterOpen = false;
+      return render();
+    }
+    if (action === "close-note-mode") {
+      ui.noteModeOpen = false;
+      return render();
+    }
+    if (action === "toggle-error-mode") {
+      state.errorMode = !state.errorMode;
+      if (!state.errorMode) ui.wrongFilter = "all";
+      saveState();
+      render();
+      toast(state.errorMode ? "错因笔记模式已开启" : "已关闭，回到纯刷题模式");
+      return;
+    }
     if (action === "open-reason-filter") {
       ui.reasonFilterOpen = true;
       return render();
@@ -2078,6 +2122,7 @@
       ui.mockSheetOpen = false;
       ui.reasonFilterOpen = false;
       ui.examSetupOpen = false;
+      ui.noteModeOpen = false;
       return render();
     }
     if (action === "submit") return submitCurrent();
@@ -2151,7 +2196,7 @@
   }
 
   function handleKey(event) {
-    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen || ui.sprintSetupOpen || ui.mockSetupOpen || ui.mockSheetOpen || ui.reasonFilterOpen || ui.examSetupOpen)) {
+    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen || ui.sprintSetupOpen || ui.mockSetupOpen || ui.mockSheetOpen || ui.reasonFilterOpen || ui.examSetupOpen || ui.noteModeOpen)) {
       if (ui.examSetupOpen) {
         state.examSetupDismissed = true;
         saveState();
@@ -2164,6 +2209,7 @@
       ui.mockSheetOpen = false;
       ui.reasonFilterOpen = false;
       ui.examSetupOpen = false;
+      ui.noteModeOpen = false;
       render();
     }
   }
