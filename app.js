@@ -26,6 +26,7 @@
   const FONT_VALUES = new Set(FONT_OPTIONS.map(([value]) => value));
   const TYPE_PRIOR = { single: 0.25, multiple: 0.12, judge: 0.46, fill: 0.08 };
   const TYPE_LABELS = { single: "单项选择题", multiple: "多项选择题", judge: "判断题", fill: "填空题" };
+  const SCOPE_LABELS = { unseen: "跳过已练", wrong: "只做错题", all: "全部题目" };
   const app = document.getElementById("app");
   const toastEl = document.getElementById("toast");
 
@@ -158,6 +159,7 @@
     examSetupOpen: false,
     noteModeOpen: false,
     feedbackOpen: false,
+    scopeOpen: false,
   };
 
   function applyPreferences() {
@@ -648,6 +650,38 @@
     startSession("due", due, 0, "待复习");
   }
 
+  function indicesForScope(scope, typeFilter = null) {
+    const pool = typeFilter ? questions.filter(q => q.type === typeFilter) : questions;
+    if (scope === "unseen") return pool.filter(q => !(state.records[q.index]?.attempts > 0)).map(q => q.index);
+    if (scope === "wrong") return pool.filter(q => state.records[q.index]?.lastCorrect === false).map(q => q.index);
+    return pool.map(q => q.index);
+  }
+
+  function scopeCounts(typeFilter = null) {
+    return {
+      unseen: indicesForScope("unseen", typeFilter).length,
+      wrong: indicesForScope("wrong", typeFilter).length,
+      all: indicesForScope("all", typeFilter).length,
+    };
+  }
+
+  function launchScopedSession(mode, scope, typeFilter, title) {
+    let ids = indicesForScope(scope, typeFilter);
+    if (mode === "random") ids = shuffle(ids);
+    else ids.sort((a, b) => a - b);
+    if (!ids.length) return false;
+    startSession(mode, ids, 0, title, { scope, typeFilter: typeFilter || null });
+    return true;
+  }
+
+  function startContinueSequence() {
+    const unseen = indicesForScope("unseen");
+    if (unseen.length) return startSession("sequence", unseen, 0, "顺序练习", { scope: "unseen", typeFilter: null });
+    const wrong = indicesForScope("wrong");
+    if (wrong.length) return startSession("sequence", wrong, 0, "错题复习", { scope: "wrong", typeFilter: null });
+    return startSession("sequence", questions.map(q => q.index), 0, "顺序回顾", { scope: "all", typeFilter: null });
+  }
+
   function allocateMock(count) {
     const types = ["single", "multiple", "judge", "fill"];
     const counts = Object.fromEntries(types.map(type => [type, questions.filter(q => q.type === type).length]));
@@ -703,6 +737,7 @@
     ui.examSetupOpen = false;
     ui.noteModeOpen = false;
     ui.feedbackOpen = false;
+    ui.scopeOpen = false;
     stopMockTimer();
     window.scrollTo(0, 0);
     render();
@@ -722,6 +757,7 @@
     ui.examSetupOpen = false;
     ui.noteModeOpen = false;
     ui.feedbackOpen = false;
+    ui.scopeOpen = false;
     window.scrollTo(0, 0);
     render();
   }
@@ -1087,7 +1123,7 @@
     const st = stats();
     const pred = prediction();
     const exam = examInfo();
-    const next = nextUnanswered(state.lastIndex || 1);
+    const next = nextUnanswered(1);
     const pct = Math.round((st.answered / TOTAL) * 100);
     const favoriteCount = favoriteIndices().length;
     const activeMock = state.activeMock;
@@ -1098,10 +1134,21 @@
       ["judge", "判断题", "judge", "判断"],
       ["fill", "填空题", "fill", "填空"],
     ];
-    const continueTitle = st.answered ? `继续刷题 · 下一题 #${next.index}` : "开始顺序练习";
-    const continueSub = st.answered
-      ? `已练 ${st.answered} 题 · 还剩 ${TOTAL - st.answered} 题未练`
-      : `共 571 题 · 官方答案 · 离线可用`;
+    const unseenCount = TOTAL - st.answered;
+    const continueTitle = !st.answered
+      ? "开始顺序练习"
+      : unseenCount > 0
+        ? `继续刷题 · 下一题 #${next.index}`
+        : st.wrongCount > 0
+          ? "继续刷题 · 只做错题"
+          : "顺序回顾 · 保持题感";
+    const continueSub = !st.answered
+      ? "共 571 题 · 官方答案 · 离线可用"
+      : unseenCount > 0
+        ? `已练 ${st.answered} 题 · 还剩 ${unseenCount} 题未练`
+        : st.wrongCount > 0
+          ? `571 题均已练过 · 当前 ${st.wrongCount} 道错题待订正`
+          : "571 题均已答对 · 可继续回顾或做全真模考";
 
     return `
       <div class="app-shell">
@@ -1504,6 +1551,26 @@
     </div>`;
   }
 
+  function renderPracticeScopeSheet(s) {
+    const counts = scopeCounts(s.typeFilter);
+    const typeName = s.typeFilter ? TYPE_LABELS[s.typeFilter] : "";
+    const rows = [
+      ["unseen", "跳过已练", "只出现尚未作答过的新题，已经做过的题自动跳过。"],
+      ["wrong", "只做错题", "跳过目前答对的题，只出现最近一次仍答错的题。"],
+      ["all", "全部题目", "包含已做过的题，可随时重新练。"],
+    ];
+    return `<div class="sheet-overlay practice-scope-overlay" data-action="overlay-close">
+      <section class="sheet practice-scope-sheet" role="dialog" aria-modal="true" aria-label="选择刷题范围">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-head"><h2>刷题范围${typeName ? ` · ${typeName}` : ""}</h2><button class="sheet-close" data-action="close-practice-scope" aria-label="关闭刷题范围">×</button></div>
+        <p class="filter-lead">切换后会在当前刷题页按新范围重新开始本轮，不会清除任何记录。${s.mode === "random" ? "随机练习会重新打乱顺序。" : ""}</p>
+        <div class="scope-options">
+          ${rows.map(([scope, label, desc]) => `<button class="${s.scope === scope ? "active" : ""}" data-action="set-practice-scope" data-scope="${scope}" ${counts[scope] === 0 && s.scope !== scope ? "disabled" : ""}><span><strong>${label}</strong><small>${desc}</small></span><b>${counts[scope]}<small>题</small></b>${s.scope === scope ? "<em>当前</em>" : ""}</button>`).join("")}
+        </div>
+      </section>
+    </div>`;
+  }
+
   function renderFontSheet() {
     return `<div class="sheet-overlay font-overlay" data-action="overlay-close">
       <section class="sheet font-sheet" role="dialog" aria-modal="true" aria-label="刷题字体设置">
@@ -1613,6 +1680,7 @@
           <div class="q-meta">
             <span class="badge ${typeClass}">${escapeHtml(q.typeLabel)}</span>
             ${sprintReasonLabel ? `<span class="badge sprint-reason ${sprintReason}">${sprintReasonLabel}</span>` : ""}
+            ${s.scope ? `<button class="practice-scope-chip" data-action="open-practice-scope">${ICON.target}<span>${SCOPE_LABELS[s.scope] || "全部题目"}</span>${ICON.chevronRight}</button>` : ""}
             ${s.mode === "wrong" && state.errorMode ? `<button class="wrong-filter-chip" data-action="open-reason-filter">${ICON.note}<span>${escapeHtml(wrongFilterLabel)}</span>${ICON.chevronRight}</button>` : ""}
             ${s.review ? `<span class="badge review">答案已展开</span>` : ""}
             <span class="q-origin">本轮 ${s.pos + 1}/${s.indices.length} · 原题库 #${q.index}</span>
@@ -1634,6 +1702,7 @@
         ${ui.reasonFilterOpen ? renderReasonFilterSheet() : ""}
         ${ui.noteModeOpen ? renderNoteModeSheet() : ""}
         ${ui.feedbackOpen ? renderFeedbackSheet() : ""}
+        ${ui.scopeOpen ? renderPracticeScopeSheet(s) : ""}
       </main>
     </div>`;
   }
@@ -1838,14 +1907,14 @@
   async function handleNav(target) {
     const active = ui.view === "practice" ? ui.session?.mode : "home";
     if (target === "home") return goHome();
-    if (target === "practice") return startSession("sequence", questions.map(q => q.index), nextUnanswered(1).index - 1, "顺序练习");
+    if (target === "practice") return startContinueSequence();
     if (target === "random") {
-      const unseen = questions.filter(q => !(state.records[q.index]?.attempts > 0)).map(q => q.index);
+      const unseen = indicesForScope("unseen");
       if (!unseen.length) {
         toast("571 题都已练过，随机模式没有未练题了；请去待复习或错题本");
         return;
       }
-      return startSession("random", shuffle(unseen), 0, `随机练习 · 未练 ${unseen.length} 题`);
+      return launchScopedSession("random", "unseen", null, `随机练习 · 未练 ${unseen.length} 题`);
     }
     if (target === "review") return startSession("review", questions.map(q => q.index), nextUnanswered(1).index - 1, "背题速览");
     if (target === "wrong") {
@@ -1871,7 +1940,7 @@
       }
       return startSession("favorite", ids, 0, "收藏夹");
     }
-    if (target === "sequence") return startSession("sequence", questions.map(q => q.index), nextUnanswered(1).index - 1, "顺序练习");
+    if (target === "sequence") return startContinueSequence();
     if (active) toast("正在前往…");
   }
 
@@ -1903,7 +1972,9 @@
       const type = startType.dataset.startType;
       const list = questions.filter(q => q.type === type);
       const label = list[0]?.typeLabel || "专项";
-      return startSession("type", list.map(q => q.index), 0, `${label}专项`);
+      const counts = scopeCounts(type);
+      const preferred = ["unseen", "wrong", "all"].find(scope => counts[scope] > 0);
+      return launchScopedSession("type", preferred, type, `${label}专项`);
     }
     const startSprintButton = event.target.closest("[data-start-sprint]");
     if (startSprintButton) return startSprint(Number(startSprintButton.dataset.startSprint));
@@ -1931,8 +2002,7 @@
     if (!actionEl) return;
     const action = actionEl.dataset.action;
     if (action === "resume" || action === "sequence") {
-      const q = nextUnanswered(1);
-      return startSession("sequence", questions.map(x => x.index), q.index - 1, "顺序练习");
+      return startContinueSequence();
     }
     if (action === "home") return goHome();
     if (action === "next") return move(1);
@@ -2094,6 +2164,34 @@
       toast(state.errorMode ? "错因笔记模式已开启" : "已关闭，回到纯刷题模式");
       return;
     }
+    if (action === "open-practice-scope") {
+      ui.scopeOpen = true;
+      ui.reasonFilterOpen = false;
+      ui.feedbackOpen = false;
+      return render();
+    }
+    if (action === "close-practice-scope") {
+      ui.scopeOpen = false;
+      return render();
+    }
+    if (action === "set-practice-scope") {
+      const s = ui.session;
+      const scope = actionEl.dataset.scope;
+      if (!s || !["sequence", "random", "type"].includes(s.mode) || !["unseen", "wrong", "all"].includes(scope)) return;
+      if (scope === s.scope) {
+        ui.scopeOpen = false;
+        return render();
+      }
+      let ids = indicesForScope(scope, s.typeFilter);
+      if (s.mode === "random") ids = shuffle(ids);
+      else ids.sort((a, b) => a - b);
+      if (!ids.length) {
+        toast("这个范围下暂时没有题目");
+        return;
+      }
+      ui.scopeOpen = false;
+      return startSession(s.mode, ids, 0, s.title, { scope, typeFilter: s.typeFilter || null });
+    }
     if (action === "open-reason-filter") {
       ui.reasonFilterOpen = true;
       return render();
@@ -2155,6 +2253,7 @@
       ui.examSetupOpen = false;
       ui.noteModeOpen = false;
       ui.feedbackOpen = false;
+      ui.scopeOpen = false;
       return render();
     }
     if (action === "submit") return submitCurrent();
@@ -2228,7 +2327,7 @@
   }
 
   function handleKey(event) {
-    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen || ui.sprintSetupOpen || ui.mockSetupOpen || ui.mockSheetOpen || ui.reasonFilterOpen || ui.examSetupOpen || ui.noteModeOpen || ui.feedbackOpen)) {
+    if (event.key === "Escape" && (ui.sheetOpen || ui.fontOpen || ui.predictionOpen || ui.sprintSetupOpen || ui.mockSetupOpen || ui.mockSheetOpen || ui.reasonFilterOpen || ui.examSetupOpen || ui.noteModeOpen || ui.feedbackOpen || ui.scopeOpen)) {
       if (ui.examSetupOpen) {
         state.examSetupDismissed = true;
         saveState();
@@ -2243,6 +2342,7 @@
       ui.examSetupOpen = false;
       ui.noteModeOpen = false;
       ui.feedbackOpen = false;
+      ui.scopeOpen = false;
       render();
     }
   }

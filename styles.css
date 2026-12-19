@@ -690,6 +690,21 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(143, 41, 56,
 .wrong-filter-chip { display: inline-flex; align-items: center; gap: 3px; border: 1px solid rgba(82, 62, 43, .12); background: rgba(255,253,248,.8); color: var(--ink-soft); border-radius: 99px; padding: 4px 7px 4px 8px; font-size: 10.5px; font-weight: 650; cursor: pointer; }
 .wrong-filter-chip svg { width: 13px; height: 13px; }
 .wrong-filter-chip svg:last-child { width: 12px; color: #9d9387; }
+.practice-scope-chip { display: inline-flex; align-items: center; gap: 3px; border: 1px solid rgba(53,94,138,.16); background: var(--blue-wash); color: var(--blue); border-radius: 99px; padding: 4px 7px 4px 8px; font-size: 10.5px; font-weight: 700; cursor: pointer; }
+.practice-scope-chip svg { width: 13px; height: 13px; }
+.practice-scope-chip svg:last-child { width: 12px; color: #7791ab; }
+.practice-scope-sheet { max-height: 86vh; max-height: 86dvh; overflow-y: auto; overscroll-behavior: contain; }
+.scope-options { display: flex; flex-direction: column; gap: 8px; }
+.scope-options > button { width: 100%; border: 1.5px solid var(--line); background: rgba(255,253,248,.82); border-radius: 16px; padding: 11px 12px; display: flex; align-items: center; gap: 9px; text-align: left; cursor: pointer; }
+.scope-options > button > span { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.scope-options strong { font-size: 13.5px; color: var(--ink); }
+.scope-options small { color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+.scope-options > button > b { flex: 0 0 auto; min-width: 39px; text-align: right; color: var(--ink-soft); font: 800 18px/1 var(--sans); }
+.scope-options > button > b small { font-size: 9px; margin-left: 2px; font-weight: 650; }
+.scope-options > button > em { font-style: normal; font-size: 9.5px; font-weight: 750; padding: 2px 6px; border-radius: 99px; background: var(--blue); color: white; }
+.scope-options > button.active { border-color: rgba(53,94,138,.55); background: var(--blue-wash); }
+.scope-options > button.active strong { color: var(--blue); }
+.scope-options > button:disabled { opacity: .38; cursor: default; }
 .reason-filter-sheet { max-height: 84vh; max-height: 84dvh; overflow: hidden; }
 .filter-lead { margin: -2px 2px 11px; color: var(--muted); font-size: 11px; line-height: 1.65; }
 .reason-filter-list { display: flex; flex-direction: column; gap: 7px; overflow-y: auto; padding: 1px 1px 4px; }
