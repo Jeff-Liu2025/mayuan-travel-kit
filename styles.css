@@ -134,6 +134,16 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(143, 41, 56,
 .eyebrow { font-size: 11px; letter-spacing: .12em; color: var(--wine); font-weight: 750; margin: 0 0 4px; }
 .continue-copy strong { display: block; font-size: 18px; line-height: 1.38; }
 .continue-copy p { margin: 4px 0 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mastery-card { margin-top: 12px; padding: 12px 13px 11px; border-radius: 19px; background: linear-gradient(145deg, #fffaf0, #f7edda); border: 1px solid rgba(160, 114, 43, .15); box-shadow: 0 4px 13px rgba(94, 66, 29, .05); }
+.mastery-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
+.mastery-head strong { font-size: 13px; color: #66451b; }
+.mastery-head span { font-size: 9.5px; color: #998364; }
+.mastery-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.mastery-steps > div { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 8px 3px 7px; border-radius: 13px; background: rgba(255,253,248,.78); }
+.mastery-steps i { font-style: normal; color: #d49a35; font-size: 11px; letter-spacing: 1px; }
+.mastery-steps b { font: 800 20px/1.25 var(--sans); color: #553b1c; }
+.mastery-steps b small { font-size: 9px; color: #9a8568; font-weight: 650; margin-left: 2px; }
+.mastery-steps span { color: #8d795e; font-size: 9.5px; }
 .round-arrow { position: relative; z-index: 1; width: 34px; height: 34px; flex: 0 0 34px; border-radius: 50%; background: var(--wine-wash); color: var(--wine); display: grid; place-items: center; }
 .round-arrow svg { width: 17px; height: 17px; }
 
@@ -671,6 +681,12 @@ button:focus-visible, input:focus-visible { outline: 3px solid rgba(143, 41, 56,
 
 /* Mistake reason and personal notes. */
 .review-next { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: var(--ink-soft); font-size: 11.5px; line-height: 1.55; }
+.mastery-feedback { display: flex; align-items: center; gap: 7px; margin-top: 10px; padding: 8px 10px; border-radius: 12px; background: rgba(255,255,255,.52); }
+.mastery-stars { color: #d69525; font-size: 17px; letter-spacing: 2px; line-height: 1; }
+.mastery-feedback b { font-size: 11.5px; color: var(--ink-soft); }
+.mastery-feedback em { margin-left: auto; font-style: normal; font-size: 10px; font-weight: 750; color: #83796d; background: rgba(130,117,102,.1); padding: 2px 6px; border-radius: 99px; }
+.mastery-feedback em.up { color: #217059; background: rgba(39,115,93,.12); }
+.mastery-feedback em.down { color: var(--red); background: rgba(176,53,62,.1); }
 .review-next svg { width: 15px; height: 15px; flex: 0 0 15px; color: var(--wine); }
 .review-next b { color: var(--ink); }
 .note-editor { margin-top: 12px; padding-top: 12px; border-top: 1px dashed rgba(82, 62, 43, .16); }

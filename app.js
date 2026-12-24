@@ -3,7 +3,7 @@
 
   const STORAGE_KEY = "mayuan-travel-kit:v1";
   const TOTAL = 571;
-  const STATE_VERSION = 2;
+  const STATE_VERSION = 3;
   const DAY_MS = 24 * 60 * 60 * 1000;
   const MINUTE_MS = 60 * 1000;
   const REVIEW_INTERVALS = [10 * MINUTE_MS, DAY_MS, 3 * DAY_MS, 7 * DAY_MS, 14 * DAY_MS];
@@ -26,7 +26,7 @@
   const FONT_VALUES = new Set(FONT_OPTIONS.map(([value]) => value));
   const TYPE_PRIOR = { single: 0.25, multiple: 0.12, judge: 0.46, fill: 0.08 };
   const TYPE_LABELS = { single: "单项选择题", multiple: "多项选择题", judge: "判断题", fill: "填空题" };
-  const SCOPE_LABELS = { unseen: "跳过已练", wrong: "只做错题", all: "全部题目" };
+  const SCOPE_LABELS = { unseen: "跳过已练", under3: "未满三星", wrong: "只做错题", all: "全部题目" };
   const app = document.getElementById("app");
   const toastEl = document.getElementById("toast");
 
@@ -82,6 +82,8 @@
     mockHistory: [],
     activeMock: null,
     lastMockReport: null,
+    randomRounds: {},
+    randomCounters: {},
   });
 
   function loadState() {
@@ -105,6 +107,8 @@
         mockHistory: Array.isArray(parsed.mockHistory) ? parsed.mockHistory.slice(-10) : [],
         activeMock: parsed.activeMock && typeof parsed.activeMock === "object" ? parsed.activeMock : null,
         lastMockReport: parsed.lastMockReport && typeof parsed.lastMockReport === "object" ? parsed.lastMockReport : null,
+        randomRounds: parsed.randomRounds && typeof parsed.randomRounds === "object" ? parsed.randomRounds : {},
+        randomCounters: parsed.randomCounters && typeof parsed.randomCounters === "object" ? parsed.randomCounters : {},
       };
       if ((parsed.version || 1) < STATE_VERSION) migratedState = true;
       base.version = STATE_VERSION;
@@ -123,6 +127,20 @@
           record.review.stage = Math.max(0, Math.min(4, Number(record.review.stage) || 0));
           record.review.dueAt = Number(record.review.dueAt);
           record.review.lapses = Number(record.review.lapses) || 0;
+        }
+        if (!record.mastery || !Number.isFinite(record.mastery.stars)) {
+          const correctCount = Math.min(3, Math.max(0, Number(record.correct) || 0));
+          const stars = record.lastCorrect === false ? Math.max(0, correctCount - 1) : correctCount;
+          record.mastery = {
+            stars,
+            maxStars: correctCount,
+            updatedAt: Date.parse(record.lastAt) || Date.now(),
+            lastDelta: 0,
+          };
+        } else {
+          record.mastery.stars = Math.max(0, Math.min(3, Number(record.mastery.stars) || 0));
+          record.mastery.maxStars = Math.max(record.mastery.stars, Math.min(3, Number(record.mastery.maxStars) || 0));
+          record.mastery.lastDelta = Number(record.mastery.lastDelta) || 0;
         }
         base.records[key] = record;
       }
@@ -386,6 +404,22 @@
     };
   }
 
+  function updateMastery(record, correct, at = Date.now(), roundKey = null) {
+    const old = record.mastery || { stars: 0, maxStars: 0, updatedAt: at, lastDelta: 0 };
+    if (roundKey && old.lastRoundKey === roundKey) {
+      record.mastery = { ...old, lastDelta: 0 };
+      return;
+    }
+    const stars = correct ? Math.min(3, (old.stars || 0) + 1) : Math.max(0, (old.stars || 0) - 1);
+    record.mastery = {
+      stars,
+      maxStars: Math.max(stars, old.maxStars || 0),
+      updatedAt: at,
+      lastDelta: stars - (old.stars || 0),
+      ...(roundKey ? { lastRoundKey: roundKey } : {}),
+    };
+  }
+
   function recordAnswer(index, values, correct, at = Date.now()) {
     const q = byIndex.get(index);
     const r = state.records[index] || { attempts: 0, correct: 0, wrong: 0, everCorrect: false, firstCorrect: null };
@@ -401,6 +435,7 @@
     r.lastCorrect = correct;
     r.lastAnswer = displayUserAnswer(q, values);
     r.lastAt = new Date(at).toISOString();
+    updateMastery(r, correct, at, ui.session?.roundKey || null);
     updateReview(r, correct, at);
     state.records[index] = r;
     state.lastIndex = index;
@@ -437,6 +472,7 @@
 
   function stats() {
     let answered = 0, mastered = 0, correctAttempts = 0, attempts = 0, wrongCount = 0;
+    const starCounts = { 0: 0, 1: 0, 2: 0, 3: 0 };
     const byType = { single: { answered: 0, total: 0 }, multiple: { answered: 0, total: 0 }, judge: { answered: 0, total: 0 }, fill: { answered: 0, total: 0 } };
     for (const q of questions) {
       byType[q.type].total++;
@@ -445,11 +481,14 @@
       answered++;
       byType[q.type].answered++;
       if (r.everCorrect) mastered++;
+      starCounts[r.mastery?.stars || 0]++;
       correctAttempts += r.correct || 0;
       attempts += r.attempts || 0;
       if (r.lastCorrect === false) wrongCount++;
     }
-    return { answered, mastered, attempts, wrongCount, accuracy: fmtPercent(correctAttempts, attempts), byType, dueToday: reviewDueList().length };
+    starCounts[0] = TOTAL - starCounts[1] - starCounts[2] - starCounts[3];
+    const readiness = Math.round(((starCounts[1] + starCounts[2] * 2 + starCounts[3] * 3) / (3 * TOTAL)) * 100);
+    return { answered, mastered, attempts, wrongCount, accuracy: fmtPercent(correctAttempts, attempts), byType, dueToday: reviewDueList().length, starCounts, readiness };
   }
 
   function prediction() {
@@ -465,15 +504,11 @@
       let p = TYPE_PRIOR[q.type];
       if (r?.attempts > 0) {
         coverageSum++;
-        if (r.everCorrect) {
-          if (r.firstCorrect === true) p = 0.90;
-          else if (r.firstCorrect === false) p = r.lastCorrect ? 0.78 : 0.68;
-          else if ((r.wrong || 0) === 0 && (r.correct || 0) > 0) p = 0.88;
-          else p = r.lastCorrect ? 0.76 : 0.66;
-          if (r.attempts > 3 && r.lastCorrect === false) p -= 0.06;
-        } else {
-          p = r.attempts >= 2 ? 0.18 : 0.22;
-        }
+        const stars = r.mastery?.stars || 0;
+        if (stars >= 3) p = r.lastCorrect === false ? 0.48 : 0.97;
+        else if (stars === 2) p = r.lastCorrect === false ? 0.42 : 0.87;
+        else if (stars === 1) p = r.lastCorrect === false ? 0.34 : (r.firstCorrect === true ? 0.72 : 0.65);
+        else p = r.everCorrect && r.lastCorrect !== false ? 0.42 : (r.attempts >= 2 ? 0.22 : 0.25);
       }
       probabilitySum += p;
       const bucket = perType[q.type];
@@ -654,6 +689,7 @@
   function indicesForScope(scope, typeFilter = null) {
     const pool = typeFilter ? questions.filter(q => q.type === typeFilter) : questions;
     if (scope === "unseen") return pool.filter(q => !(state.records[q.index]?.attempts > 0)).map(q => q.index);
+    if (scope === "under3") return pool.filter(q => (state.records[q.index]?.mastery?.stars || 0) < 3).map(q => q.index);
     if (scope === "wrong") return pool.filter(q => state.records[q.index]?.lastCorrect === false).map(q => q.index);
     return pool.map(q => q.index);
   }
@@ -661,6 +697,7 @@
   function scopeCounts(typeFilter = null) {
     return {
       unseen: indicesForScope("unseen", typeFilter).length,
+      under3: indicesForScope("under3", typeFilter).length,
       wrong: indicesForScope("wrong", typeFilter).length,
       all: indicesForScope("all", typeFilter).length,
     };
@@ -675,11 +712,69 @@
     return true;
   }
 
+  function randomRoundKey(typeFilter = null) {
+    return typeFilter ? `type:${typeFilter}` : "global";
+  }
+
+  function resumeOrCreateRandom(typeFilter = null) {
+    const key = randomRoundKey(typeFilter);
+    const active = state.randomRounds?.[key];
+    const base = typeFilter ? `${TYPE_LABELS[typeFilter]} · 随机` : "随机练习";
+    if (active && Array.isArray(active.order) && active.order.length && active.pos < active.order.length) {
+      startSession(typeFilter ? "type" : "random", active.order, active.pos || 0, active.title || base, {
+        scope: active.scope,
+        typeFilter,
+        typeRandom: true,
+        roundKey: key,
+        roundNumber: active.roundNumber,
+      });
+      return true;
+    }
+    const counts = scopeCounts(typeFilter);
+    let completed = Math.max(0, Number(state.randomCounters?.[key]) || 0);
+    if (counts.unseen > 0) {
+      // First exposure round.
+    } else if (completed === 0) {
+      // Migrated users already completed their first pass before rounds existed.
+      completed = 1;
+      state.randomCounters[key] = 1;
+    }
+    const roundNumber = completed + 1;
+    let scope;
+    if (roundNumber === 1) scope = "unseen";
+    else if (roundNumber === 2) scope = "all";
+    else scope = counts.under3 > 0 ? "under3" : "all";
+    let ids = indicesForScope(scope, typeFilter);
+    if (!ids.length) {
+      scope = "all";
+      ids = indicesForScope(scope, typeFilter);
+    }
+    if (!ids.length) return false;
+    const stageLabel = roundNumber === 1 ? "一刷" : roundNumber === 2 ? "二刷" : roundNumber === 3 ? "三刷" : `${roundNumber}刷`;
+    const title = `${base}${stageLabel}`;
+    state.randomRounds[key] = { scope, order: shuffle(ids), pos: 0, roundNumber, title, createdAt: Date.now() };
+    saveState();
+    return resumeOrCreateRandom(typeFilter);
+  }
+
+  function startNewRandomRound(scope, typeFilter, title) {
+    const key = randomRoundKey(typeFilter);
+    const completed = Math.max(0, Number(state.randomCounters?.[key]) || 0);
+    let ids = indicesForScope(scope, typeFilter);
+    if (!ids.length) return false;
+    const roundNumber = Math.max(completed + 1, 1);
+    state.randomRounds[key] = { scope, order: shuffle(ids), pos: 0, roundNumber, title, createdAt: Date.now() };
+    saveState();
+    return resumeOrCreateRandom(typeFilter);
+  }
+
   function startContinueSequence() {
     const unseen = indicesForScope("unseen");
     if (unseen.length) return startSession("sequence", unseen, 0, "顺序练习", { scope: "unseen", typeFilter: null });
     const wrong = indicesForScope("wrong");
     if (wrong.length) return startSession("sequence", wrong, 0, "错题复习", { scope: "wrong", typeFilter: null });
+    const under3 = indicesForScope("under3");
+    if (under3.length) return startSession("sequence", under3, 0, "满分补星", { scope: "under3", typeFilter: null });
     return startSession("sequence", questions.map(q => q.index), 0, "顺序回顾", { scope: "all", typeFilter: null });
   }
 
@@ -913,6 +1008,7 @@
         r.wrong = Math.max(0, (r.wrong || 0) - 1);
         r.everCorrect = true;
         r.lastCorrect = true;
+        updateMastery(r, true, Date.now());
         updateReview(r, true, Date.now());
       }
       item.finalCorrect = true;
@@ -970,6 +1066,19 @@
     return ans.answer.join(q.type === "fill" ? " / " : "");
   }
 
+  function visibleChoiceAnswer(q, values, s) {
+    if (q.type === "judge") return values[0] === "T" ? "正确" : "错误";
+    const order = s?.optionOrders?.[q.index] || q.options.map(option => option.id);
+    return [...values]
+      .map(id => {
+        const pos = order.indexOf(id);
+        return pos >= 0 ? String.fromCharCode(65 + pos) : "";
+      })
+      .filter(Boolean)
+      .sort()
+      .join("");
+  }
+
   function displayUserAnswer(q, values) {
     if (!values || !values.length) return "未作答";
     if (q.type === "judge") return values[0] === "T" ? "正确" : "错误";
@@ -977,9 +1086,10 @@
     return [...values].sort().join("");
   }
 
-  function officialAnswerHtml(q, ans, compact = false) {
+  function officialAnswerHtml(q, ans, compact = false, s = null) {
     if (q.type !== "fill") {
-      return `<span class="official-label">官方答案</span><b>${escapeHtml(displayAnswer(q, ans))}</b>`;
+      const shown = ["single", "multiple"].includes(q.type) && s ? visibleChoiceAnswer(q, ans.answer, s) : displayAnswer(q, ans);
+      return `<span class="official-label">官方答案</span><b>${escapeHtml(shown)}</b>`;
     }
     const chips = ans.answer.map((text, i) => `<span class="blank-chip">[${i + 1}] ${escapeHtml(text)}</span>`).join("");
     const note = ans.orderSwapAllowed ? `<div class="fill-note">官方说明：各空答案顺序可互换</div>` : "";
@@ -1009,6 +1119,7 @@
       scrollToTop: true,
       ...emptyAttempt(),
       ...(extra || {}),
+      optionOrders: {},
       fillValues: q.type === "fill" ? Array(q.blanks).fill("") : [],
     };
     ui.view = "practice";
@@ -1056,11 +1167,19 @@
     const next = s.pos + delta;
     if (next < 0) return;
     if (next >= s.indices.length) {
-      toast(s.mode === "wrong" ? "错题复习完成，答对的题已自动移出" : "这一轮完成啦");
+      if (s.roundKey) {
+        state.randomCounters[s.roundKey] = Math.max(Number(state.randomCounters[s.roundKey]) || 0, s.roundNumber || 0);
+        delete state.randomRounds[s.roundKey];
+        saveState();
+      }
+      toast(s.roundKey ? `随机第 ${s.roundNumber} 轮完成，进度已保存` : s.mode === "wrong" ? "错题复习完成，答对的题已自动移出" : "这一轮完成啦");
       goHome();
       return;
     }
     s.pos = next;
+    if (s.roundKey && state.randomRounds[s.roundKey]) {
+      state.randomRounds[s.roundKey].pos = next;
+    }
     resetAttemptForCurrent();
     s.scrollToTop = true;
     ui.sheetOpen = false;
@@ -1072,6 +1191,9 @@
     const s = ui.session;
     if (!s || pos < 0 || pos >= s.indices.length) return;
     s.pos = pos;
+    if (s.roundKey && state.randomRounds[s.roundKey]) {
+      state.randomRounds[s.roundKey].pos = pos;
+    }
     resetAttemptForCurrent();
     s.scrollToTop = true;
     ui.sheetOpen = false;
@@ -1129,10 +1251,19 @@
     const pred = prediction();
     const exam = examInfo();
     const next = nextUnanswered(1);
-    const pct = Math.round((st.answered / TOTAL) * 100);
+    const pct = st.readiness;
+    const star1 = st.starCounts[1], star2 = st.starCounts[2], star3 = st.starCounts[3];
+    const onePass = star1 + star2 + star3;
+    const twoPass = star2 + star3;
     const favoriteCount = favoriteIndices().length;
     const activeMock = state.activeMock;
     const mockRemaining = activeMock ? mockRemainingMs(activeMock) : 0;
+    const activeRandomRound = state.randomRounds?.global;
+    const randomSubtitle = activeRandomRound
+      ? `继续第${activeRandomRound.roundNumber}轮 · ${activeRandomRound.pos + 1}/${activeRandomRound.order.length}`
+      : st.answered < TOTAL
+        ? `${TOTAL - st.answered} 题未练`
+        : (Number(state.randomCounters?.global) || 0) >= 3 ? "随机持续补星" : (Number(state.randomCounters?.global) || 0) >= 2 ? "随机三刷" : "随机二刷";
     const typeInfo = [
       ["single", "单项选择题", "single", "选择"],
       ["multiple", "多项选择题", "multiple", "多选"],
@@ -1146,14 +1277,18 @@
         ? `继续刷题 · 下一题 #${next.index}`
         : st.wrongCount > 0
           ? "继续刷题 · 只做错题"
-          : "顺序回顾 · 保持题感";
+          : star3 < TOTAL
+            ? "继续补星 · 未满三星"
+            : "顺序回顾 · 保持题感";
     const continueSub = !st.answered
       ? "共 571 题 · 官方答案 · 离线可用"
       : unseenCount > 0
         ? `已练 ${st.answered} 题 · 还剩 ${unseenCount} 题未练`
         : st.wrongCount > 0
           ? `571 题均已练过 · 当前 ${st.wrongCount} 道错题待订正`
-          : "571 题均已答对 · 可继续回顾或做全真模考";
+          : star3 < TOTAL
+            ? `三星 ${star3}/571 · 还有 ${TOTAL - star3} 题待补星`
+            : "571 题全部三星稳固 · 可做随机保持或全真模考";
 
     return `
       <div class="app-shell">
@@ -1168,12 +1303,12 @@
             <div class="hero-panel">
               <div class="ring" style="--p:${pct}">
                 <div class="ring-inner">
-                  <div class="ring-value">${st.answered}<small>/${TOTAL}</small></div>
-                  <div class="ring-label">已练过</div>
+                  <div class="ring-value">${star3}<small>/${TOTAL}</small></div>
+                  <div class="ring-label">三星稳固</div>
                 </div>
               </div>
               <div class="hero-stats">
-                <div class="hero-stat-main"><strong>${st.mastered}</strong><span>题已答对，稳稳拿下</span></div>
+                <div class="hero-stat-main"><strong>${st.readiness}%</strong><span>满分就绪度</span></div>
                 <div class="mini-stats">
                   <div class="mini-stat"><b>${st.accuracy}%</b><span>累计正确率</span></div>
                   <div class="mini-stat"><b>${st.wrongCount}</b><span>本机错题</span></div>
@@ -1189,6 +1324,15 @@
               <span class="continue-copy"><strong>${continueTitle}</strong><p>${continueSub}</p></span>
               <span class="round-arrow">${ICON.arrowRight}</span>
             </button>
+
+            <section class="mastery-card">
+              <div class="mastery-head"><strong>满分进度</strong><span>答对升一星 · 答错掉一星</span></div>
+              <div class="mastery-steps">
+                <div><i>★</i><b>${onePass}<small>/${TOTAL}</small></b><span>一刷通关</span></div>
+                <div><i>★★</i><b>${twoPass}<small>/${TOTAL}</small></b><span>达到二星</span></div>
+                <div><i>★★★</i><b>${star3}<small>/${TOTAL}</small></b><span>三星稳固</span></div>
+              </div>
+            </section>
 
             ${exam ? `<section class="exam-plan-card ${exam.phase}">
               <div class="exam-count"><span>${exam.daysLeft < 0 ? "已超过考试日" : "距离考试"}</span><strong>${exam.daysLeft < 0 ? `-${Math.abs(exam.daysLeft)}` : exam.daysLeft}<small>天</small></strong><em>${escapeHtml(exam.dateLabel)}</em></div>
@@ -1230,7 +1374,7 @@
 
             <div class="section-head"><h2>换个刷法</h2><span>进度只保存在这台手机</span></div>
             <div class="quick-grid">
-              <button class="quick-btn" data-nav="random"><span class="quick-icon gold">${ICON.shuffle}</span><strong>随机练习</strong><small>${st.answered < TOTAL ? `${TOTAL - st.answered} 题未练` : "已全部练过"}</small></button>
+              <button class="quick-btn" data-nav="random"><span class="quick-icon gold">${ICON.shuffle}</span><strong>随机练习</strong><small>${randomSubtitle}</small></button>
               <button class="quick-btn" data-nav="review"><span class="quick-icon wine">${ICON.eye}</span><strong>背题速览</strong><small>直接看答案</small></button>
               <button class="quick-btn" data-nav="wrong"><span class="quick-icon green">${ICON.wrong}</span><strong>错题本</strong><small>${st.wrongCount ? `${st.wrongCount} 题待消化` : "还没错题"}</small></button>
               <button class="quick-btn" data-nav="favorite"><span class="quick-icon blue">${ICON.star}</span><strong>收藏夹</strong><small>${favoriteCount ? `${favoriteCount} 题常回看` : "点亮星标"}</small></button>
@@ -1458,9 +1602,24 @@
     return (s.selected.includes(id) ? "selected " : "") + (q.type === "multiple" ? "multi " : "");
   }
 
+  function orderedOptions(q, s) {
+    const original = q.options.map(option => ({ ...option }));
+    if (ui.view !== "practice" || ui.session !== s || s.review) return original;
+    if (!s.optionOrders) s.optionOrders = {};
+    if (!s.optionOrders[q.index]) {
+      let ids = original.map(option => option.id);
+      const repeated = state.records[q.index]?.attempts > 0;
+      if (repeated && ids.length > 1) ids = shuffle(ids);
+      s.optionOrders[q.index] = ids;
+    }
+    const map = new Map(original.map(option => [option.id, option]));
+    return s.optionOrders[q.index].map(id => map.get(id)).filter(Boolean);
+  }
+
   function renderOptions(q, ans, s) {
+    const options = orderedOptions(q, s);
     if (q.type === "judge") {
-      return `<div class="judge-list">${q.options.map(o => {
+      return `<div class="judge-list">${options.map(o => {
         const cls = optionClass(q, ans, s, o.id);
         const symbol = o.id === "T" ? "✓" : "×";
         return `<button class="option judge-option ${cls}" data-option="${o.id}" ${s.result || s.review ? "disabled" : ""}>
@@ -1468,12 +1627,12 @@
         </button>`;
       }).join("")}</div>`;
     }
-    return `<div class="option-list" role="${q.type === "multiple" ? "group" : "radiogroup"}" aria-label="选项">${q.options.map(o => {
+    return `<div class="option-list" role="${q.type === "multiple" ? "group" : "radiogroup"}" aria-label="选项">${options.map((o, position) => {
       const cls = optionClass(q, ans, s, o.id);
       const locked = s.result || s.review;
       const mark = cls.includes("correct") ? "✓" : cls.includes("wrong") ? "×" : "";
       return `<button class="option ${cls}" data-option="${o.id}" aria-pressed="${s.selected.includes(o.id)}" ${locked ? "disabled" : ""}>
-        <span class="option-letter">${escapeHtml(o.id)}</span><span class="option-text">${escapeHtml(o.text)}</span>${mark ? `<span class="option-mark">${mark}</span>` : ""}
+        <span class="option-letter">${String.fromCharCode(65 + position)}</span><span class="option-text">${escapeHtml(o.text)}</span>${mark ? `<span class="option-mark">${mark}</span>` : ""}
       </button>`;
     }).join("")}</div>`;
   }
@@ -1499,11 +1658,17 @@
     const symbol = pending ? "?" : correct ? "✓" : "×";
     const title = pending ? "自动比对没匹配上" : correct ? "回答正确！" : "这题答错了，记下考点";
     const sub = pending ? "填空题允许同义表达，请对照官方答案自评。" : correct ? "漂亮，这个知识点已经拿下。" : "别急，看一眼正确答案，下一遍就会更稳。";
-    const userText = displayUserAnswer(q, q.type === "fill" ? s.fillValues : s.selected);
+    const userText = q.type === "fill" ? displayUserAnswer(q, s.fillValues) : visibleChoiceAnswer(q, s.selected, s);
     const review = state.records[q.index]?.review;
     const reviewNext = review
       ? `<div class="review-next">${ICON.clock}<span>记忆安排：<b>${REVIEW_LABELS[review.stage]}</b> · ${review.stage === 0 ? "约 10 分钟后" : formatSpan(review.dueAt - Date.now())}再复习</span></div>`
       : "";
+    const masteryRecord = state.records[q.index]?.mastery;
+    const masteryStars = masteryRecord?.stars || 0;
+    const masteryDelta = masteryRecord?.lastDelta || 0;
+    const masteryText = ["仍需打牢", "一星 · 一刷会做", "二星 · 二刷能对", "三星 · 满分稳固"][masteryStars];
+    const masteryChange = masteryDelta > 0 ? `升星 +${masteryDelta}` : masteryDelta < 0 ? `掉星 ${masteryDelta}` : masteryStars === 3 ? "保持三星" : "星级不变";
+    const masteryHtml = masteryRecord && !pending ? `<div class="mastery-feedback"><span class="mastery-stars">${"★".repeat(masteryStars)}${"☆".repeat(3 - masteryStars)}</span><b>${masteryText}</b><em class="${masteryDelta > 0 ? "up" : masteryDelta < 0 ? "down" : ""}">${masteryChange}</em></div>` : "";
     const note = state.notes[q.index] || { reason: "", text: "" };
     const noteEditor = state.errorMode && (!correct || pending) ? `<div class="note-editor">
       <div class="note-title">${ICON.note}<strong>错因与笔记</strong><small>可选 · 下次复盘时重点看</small></div>
@@ -1512,8 +1677,9 @@
     </div>` : "";
     return `<section class="feedback ${pending ? "pending" : correct ? "correct" : "wrong"}" aria-live="polite">
       <div class="feedback-head"><span class="feedback-symbol">${symbol}</span><div><div class="feedback-title">${title}</div><p class="feedback-sub">${sub}</p></div></div>
-      <div class="official-answer">${officialAnswerHtml(q, ans)}</div>
-      ${pending ? `<div class="self-check"><button class="btn btn-sm btn-soft-green" data-action="self-right">我写对了，算正确</button><button class="btn btn-sm btn-soft-red" data-action="self-wrong">记入错题</button></div>` : `<div class="answer-compare"><span>你的答案：<b>${escapeHtml(userText)}</b></span><span>官方答案：<b>${escapeHtml(displayAnswer(q, ans))}</b></span></div>`}
+      <div class="official-answer">${officialAnswerHtml(q, ans, false, s)}</div>
+      ${masteryHtml}
+      ${pending ? `<div class="self-check"><button class="btn btn-sm btn-soft-green" data-action="self-right">我写对了，算正确</button><button class="btn btn-sm btn-soft-red" data-action="self-wrong">记入错题</button></div>` : `<div class="answer-compare"><span>你的答案：<b>${escapeHtml(userText)}</b></span><span>官方答案：<b>${escapeHtml(["single", "multiple"].includes(q.type) ? visibleChoiceAnswer(q, ans.answer, s) : displayAnswer(q, ans))}</b></span></div>`}
       ${reviewNext}
       ${noteEditor}
     </section>`;
@@ -1565,6 +1731,7 @@
     const typeName = s.typeFilter ? TYPE_LABELS[s.typeFilter] : "";
     const rows = [
       ["unseen", "跳过已练", "只出现尚未作答过的新题，已经做过的题自动跳过。"],
+      ["under3", "未满三星", "只抽当前还不到三星的题；已经稳固的题暂时不重复。"],
       ["wrong", "只做错题", "跳过目前答对的题，只出现最近一次仍答错的题。"],
       ["all", "全部题目", "包含已做过的题，可随时重新练。"],
     ];
@@ -1699,7 +1866,7 @@
             ${isFill ? renderFill(q, ans, s) : renderOptions(q, ans, s)}
             ${(isMulti || isFill) && !revealed ? `<div class="submit-wrap"><button class="btn btn-primary" data-action="submit" ${canSubmit ? "" : "disabled"}>${submitText}</button></div>` : ""}
           </article>
-          ${s.review ? `<section class="review-answer"><div class="official-answer">${officialAnswerHtml(q, ans)}</div>${state.errorMode && savedNote && (savedNote.reason || savedNote.text) ? `<div class="saved-note"><div><span>${ICON.note}</span><strong>我的错因笔记</strong>${savedNote.reason ? `<em>${escapeHtml(savedNote.reason)}</em>` : ""}</div>${savedNote.text ? `<p>${escapeHtml(savedNote.text)}</p>` : ""}</div>` : ""}</section>` : renderFeedback(q, ans, s)}
+          ${s.review ? `<section class="review-answer"><div class="official-answer">${officialAnswerHtml(q, ans, false, s)}</div>${state.errorMode && savedNote && (savedNote.reason || savedNote.text) ? `<div class="saved-note"><div><span>${ICON.note}</span><strong>我的错因笔记</strong>${savedNote.reason ? `<em>${escapeHtml(savedNote.reason)}</em>` : ""}</div>${savedNote.text ? `<p>${escapeHtml(savedNote.text)}</p>` : ""}</div>` : ""}</section>` : renderFeedback(q, ans, s)}
         </div>
         <footer class="practice-footer" aria-label="题目导航">
           <button class="footer-side" data-action="prev" ${s.pos === 0 ? "disabled" : ""} aria-label="上一题">${ICON.chevronLeft}<span>上一题</span></button>
@@ -1918,12 +2085,8 @@
     if (target === "home") return goHome();
     if (target === "practice") return startContinueSequence();
     if (target === "random") {
-      const unseen = indicesForScope("unseen");
-      if (!unseen.length) {
-        toast("571 题都已练过，随机模式没有未练题了；请去待复习或错题本");
-        return;
-      }
-      return launchScopedSession("random", "unseen", null, `随机练习 · 未练 ${unseen.length} 题`);
+      if (!resumeOrCreateRandom(null)) toast("题库暂时无法开始随机练习");
+      return;
     }
     if (target === "review") return startSession("review", questions.map(q => q.index), nextUnanswered(1).index - 1, "背题速览");
     if (target === "wrong") {
@@ -1988,11 +2151,7 @@
     const startTypeRandom = event.target.closest("[data-start-type-random]");
     if (startTypeRandom) {
       const type = startTypeRandom.dataset.startTypeRandom;
-      const list = questions.filter(q => q.type === type);
-      const label = list[0]?.typeLabel || "题型";
-      const counts = scopeCounts(type);
-      const preferred = ["unseen", "wrong", "all"].find(scope => counts[scope] > 0);
-      return launchScopedSession("type", preferred, type, `${label} · 随机`, { typeRandom: true });
+      return resumeOrCreateRandom(type);
     }
     const startSprintButton = event.target.closest("[data-start-sprint]");
     if (startSprintButton) return startSprint(Number(startSprintButton.dataset.startSprint));
@@ -2193,14 +2352,18 @@
     if (action === "set-practice-scope") {
       const s = ui.session;
       const scope = actionEl.dataset.scope;
-      if (!s || !["sequence", "random", "type"].includes(s.mode) || !["unseen", "wrong", "all"].includes(scope)) return;
+      if (!s || !["sequence", "random", "type"].includes(s.mode) || !["unseen", "under3", "wrong", "all"].includes(scope)) return;
       if (scope === s.scope) {
         ui.scopeOpen = false;
         return render();
       }
+      if (s.mode === "random" || s.typeRandom) {
+        ui.scopeOpen = false;
+        if (!startNewRandomRound(scope, s.typeFilter || null, s.title)) toast("这个范围下暂时没有题目");
+        return;
+      }
       let ids = indicesForScope(scope, s.typeFilter);
-      if (s.mode === "random" || s.typeRandom) ids = shuffle(ids);
-      else ids.sort((a, b) => a - b);
+      ids.sort((a, b) => a - b);
       if (!ids.length) {
         toast("这个范围下暂时没有题目");
         return;
