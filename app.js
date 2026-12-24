@@ -148,6 +148,7 @@
     session: null,
     sheetOpen: false,
     searchQuery: "",
+    homeScrollY: 0,
     installPrompt: null,
     predictionOpen: false,
     fontOpen: false,
@@ -665,12 +666,12 @@
     };
   }
 
-  function launchScopedSession(mode, scope, typeFilter, title) {
+  function launchScopedSession(mode, scope, typeFilter, title, extra = null) {
     let ids = indicesForScope(scope, typeFilter);
-    if (mode === "random") ids = shuffle(ids);
+    if (mode === "random" || extra?.typeRandom) ids = shuffle(ids);
     else ids.sort((a, b) => a - b);
     if (!ids.length) return false;
-    startSession(mode, ids, 0, title, { scope, typeFilter: typeFilter || null });
+    startSession(mode, ids, 0, title, { scope, typeFilter: typeFilter || null, ...(extra || {}) });
     return true;
   }
 
@@ -716,6 +717,7 @@
     const preset = MOCK_PRESETS.find(item => item.count === count) || MOCK_PRESETS[0];
     const durationMinutes = Number.isFinite(minutes) && minutes > 0 ? minutes : preset.minutes;
     const now = Date.now();
+    if (ui.view === "home") ui.homeScrollY = window.scrollY;
     state.activeMock = {
       id: `mock-${now}`,
       preset: preset.count,
@@ -748,6 +750,7 @@
       toast("没有进行中的模考");
       return;
     }
+    if (ui.view === "home") ui.homeScrollY = window.scrollY;
     ui.view = "mock";
     ui.session = null;
     ui.predictionOpen = false;
@@ -992,6 +995,7 @@
       toast("这里暂时还没有题目");
       return;
     }
+    if (ui.view === "home") ui.homeScrollY = window.scrollY;
     const safePos = Math.min(Math.max(pos, 0), indices.length - 1);
     const q = byIndex.get(indices[safePos]);
     state.lastIndex = q.index;
@@ -1085,8 +1089,9 @@
     ui.sprintSetupOpen = false;
     ui.mockSetupOpen = false;
     ui.mockSheetOpen = false;
-    window.scrollTo(0, 0);
+    const restoreY = ui.homeScrollY || 0;
     render();
+    requestAnimationFrame(() => window.scrollTo(0, restoreY));
   }
 
   function render() {
@@ -1236,11 +1241,15 @@
               ${typeInfo.map(([type, label, cls, short]) => {
                 const item = st.byType[type];
                 const p = Math.round((item.answered / item.total) * 100);
-                return `<button class="type-card ${cls}" data-start-type="${type}">
+                return `<div class="type-card ${cls}">
                   <div class="type-top"><span class="type-dot ${cls}"></span><h3>${label}</h3><span class="type-total">${item.total}题</span></div>
                   <div class="type-bar"><i style="width:${p}%"></i></div>
                   <div class="type-foot"><span>${short}专项</span><span><b>${item.answered}</b> / ${item.total} 已练</span></div>
-                </button>`;
+                  <div class="type-actions">
+                    <button data-start-type="${type}" aria-label="${label}顺序刷题">顺序刷</button>
+                    <button class="random" data-start-type-random="${type}" aria-label="${label}随机刷题">${ICON.shuffle}随机刷</button>
+                  </div>
+                </div>`;
               }).join("")}
             </div>
 
@@ -1563,7 +1572,7 @@
       <section class="sheet practice-scope-sheet" role="dialog" aria-modal="true" aria-label="选择刷题范围">
         <div class="sheet-grabber"></div>
         <div class="sheet-head"><h2>刷题范围${typeName ? ` · ${typeName}` : ""}</h2><button class="sheet-close" data-action="close-practice-scope" aria-label="关闭刷题范围">×</button></div>
-        <p class="filter-lead">切换后会在当前刷题页按新范围重新开始本轮，不会清除任何记录。${s.mode === "random" ? "随机练习会重新打乱顺序。" : ""}</p>
+        <p class="filter-lead">切换后会在当前刷题页按新范围重新开始本轮，不会清除任何记录。${s.mode === "random" || s.typeRandom ? "随机练习会重新打乱顺序。" : ""}</p>
         <div class="scope-options">
           ${rows.map(([scope, label, desc]) => `<button class="${s.scope === scope ? "active" : ""}" data-action="set-practice-scope" data-scope="${scope}" ${counts[scope] === 0 && s.scope !== scope ? "disabled" : ""}><span><strong>${label}</strong><small>${desc}</small></span><b>${counts[scope]}<small>题</small></b>${s.scope === scope ? "<em>当前</em>" : ""}</button>`).join("")}
         </div>
@@ -1976,6 +1985,15 @@
       const preferred = ["unseen", "wrong", "all"].find(scope => counts[scope] > 0);
       return launchScopedSession("type", preferred, type, `${label}专项`);
     }
+    const startTypeRandom = event.target.closest("[data-start-type-random]");
+    if (startTypeRandom) {
+      const type = startTypeRandom.dataset.startTypeRandom;
+      const list = questions.filter(q => q.type === type);
+      const label = list[0]?.typeLabel || "题型";
+      const counts = scopeCounts(type);
+      const preferred = ["unseen", "wrong", "all"].find(scope => counts[scope] > 0);
+      return launchScopedSession("type", preferred, type, `${label} · 随机`, { typeRandom: true });
+    }
     const startSprintButton = event.target.closest("[data-start-sprint]");
     if (startSprintButton) return startSprint(Number(startSprintButton.dataset.startSprint));
     const startMockButton = event.target.closest("[data-start-mock]");
@@ -2099,10 +2117,8 @@
     }
     if (action === "resume-mock") return resumeMock();
     if (action === "mock-exit") {
-      ui.view = "home";
       ui.mockSheetOpen = false;
-      render();
-      return;
+      return goHome();
     }
     if (action === "mock-prev") return mockMove(-1);
     if (action === "mock-next") return mockMove(1);
@@ -2183,14 +2199,14 @@
         return render();
       }
       let ids = indicesForScope(scope, s.typeFilter);
-      if (s.mode === "random") ids = shuffle(ids);
+      if (s.mode === "random" || s.typeRandom) ids = shuffle(ids);
       else ids.sort((a, b) => a - b);
       if (!ids.length) {
         toast("这个范围下暂时没有题目");
         return;
       }
       ui.scopeOpen = false;
-      return startSession(s.mode, ids, 0, s.title, { scope, typeFilter: s.typeFilter || null });
+      return startSession(s.mode, ids, 0, s.title, { scope, typeFilter: s.typeFilter || null, typeRandom: !!s.typeRandom });
     }
     if (action === "open-reason-filter") {
       ui.reasonFilterOpen = true;
