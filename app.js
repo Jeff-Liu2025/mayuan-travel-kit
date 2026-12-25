@@ -3,7 +3,7 @@
 
   const STORAGE_KEY = "mayuan-travel-kit:v1";
   const TOTAL = 571;
-  const STATE_VERSION = 3;
+  const STATE_VERSION = 4;
   const DAY_MS = 24 * 60 * 60 * 1000;
   const MINUTE_MS = 60 * 1000;
   const REVIEW_INTERVALS = [10 * MINUTE_MS, DAY_MS, 3 * DAY_MS, 7 * DAY_MS, 14 * DAY_MS];
@@ -26,7 +26,7 @@
   const FONT_VALUES = new Set(FONT_OPTIONS.map(([value]) => value));
   const TYPE_PRIOR = { single: 0.25, multiple: 0.12, judge: 0.46, fill: 0.08 };
   const TYPE_LABELS = { single: "单项选择题", multiple: "多项选择题", judge: "判断题", fill: "填空题" };
-  const SCOPE_LABELS = { unseen: "跳过已练", under3: "未满三星", wrong: "只做错题", all: "全部题目" };
+  const SCOPE_LABELS = { unseen: "跳过已练", zero: "0星题", one: "1星题", two: "2星题", three: "3星题", under3: "未满三星", wrong: "只做错题", all: "全部题目" };
   const app = document.getElementById("app");
   const toastEl = document.getElementById("toast");
 
@@ -128,11 +128,19 @@
           record.review.dueAt = Number(record.review.dueAt);
           record.review.lapses = Number(record.review.lapses) || 0;
         }
-        if (!record.mastery || !Number.isFinite(record.mastery.stars)) {
+        if ((parsed.version || 1) < 4) {
           const correctCount = Math.min(3, Math.max(0, Number(record.correct) || 0));
           const stars = record.lastCorrect === false ? Math.max(0, correctCount - 1) : correctCount;
           record.mastery = {
             stars,
+            maxStars: correctCount,
+            updatedAt: Date.parse(record.lastAt) || Date.now(),
+            lastDelta: 0,
+          };
+        } else if (!record.mastery || !Number.isFinite(record.mastery.stars)) {
+          const correctCount = Math.min(3, Math.max(0, Number(record.correct) || 0));
+          record.mastery = {
+            stars: record.lastCorrect === false ? Math.max(0, correctCount - 1) : correctCount,
             maxStars: correctCount,
             updatedAt: Date.parse(record.lastAt) || Date.now(),
             lastDelta: 0,
@@ -406,7 +414,7 @@
 
   function updateMastery(record, correct, at = Date.now(), roundKey = null) {
     const old = record.mastery || { stars: 0, maxStars: 0, updatedAt: at, lastDelta: 0 };
-    if (roundKey && old.lastRoundKey === roundKey) {
+    if (roundKey && old.lastRoundId === roundKey) {
       record.mastery = { ...old, lastDelta: 0 };
       return;
     }
@@ -416,7 +424,7 @@
       maxStars: Math.max(stars, old.maxStars || 0),
       updatedAt: at,
       lastDelta: stars - (old.stars || 0),
-      ...(roundKey ? { lastRoundKey: roundKey } : {}),
+      ...(roundKey ? { lastRoundId: roundKey } : {}),
     };
   }
 
@@ -435,7 +443,7 @@
     r.lastCorrect = correct;
     r.lastAnswer = displayUserAnswer(q, values);
     r.lastAt = new Date(at).toISOString();
-    updateMastery(r, correct, at, ui.session?.roundKey || null);
+    updateMastery(r, correct, at, ui.session?.roundId || null);
     updateReview(r, correct, at);
     state.records[index] = r;
     state.lastIndex = index;
@@ -689,6 +697,10 @@
   function indicesForScope(scope, typeFilter = null) {
     const pool = typeFilter ? questions.filter(q => q.type === typeFilter) : questions;
     if (scope === "unseen") return pool.filter(q => !(state.records[q.index]?.attempts > 0)).map(q => q.index);
+    if (["zero", "one", "two", "three"].includes(scope)) {
+      const target = { zero: 0, one: 1, two: 2, three: 3 }[scope];
+      return pool.filter(q => (state.records[q.index]?.mastery?.stars || 0) === target).map(q => q.index);
+    }
     if (scope === "under3") return pool.filter(q => (state.records[q.index]?.mastery?.stars || 0) < 3).map(q => q.index);
     if (scope === "wrong") return pool.filter(q => state.records[q.index]?.lastCorrect === false).map(q => q.index);
     return pool.map(q => q.index);
@@ -697,6 +709,10 @@
   function scopeCounts(typeFilter = null) {
     return {
       unseen: indicesForScope("unseen", typeFilter).length,
+      zero: indicesForScope("zero", typeFilter).length,
+      one: indicesForScope("one", typeFilter).length,
+      two: indicesForScope("two", typeFilter).length,
+      three: indicesForScope("three", typeFilter).length,
       under3: indicesForScope("under3", typeFilter).length,
       wrong: indicesForScope("wrong", typeFilter).length,
       all: indicesForScope("all", typeFilter).length,
@@ -721,12 +737,18 @@
     const active = state.randomRounds?.[key];
     const base = typeFilter ? `${TYPE_LABELS[typeFilter]} · 随机` : "随机练习";
     if (active && Array.isArray(active.order) && active.order.length && active.pos < active.order.length) {
+      if (!active.id) {
+        active.id = `${key}:${active.roundNumber || 1}:${Date.now()}`;
+        saveState();
+      }
       startSession(typeFilter ? "type" : "random", active.order, active.pos || 0, active.title || base, {
         scope: active.scope,
         typeFilter,
         typeRandom: true,
         roundKey: key,
+        roundId: active.id,
         roundNumber: active.roundNumber,
+        advanceCounter: active.advanceCounter !== false,
       });
       return true;
     }
@@ -752,7 +774,7 @@
     if (!ids.length) return false;
     const stageLabel = roundNumber === 1 ? "一刷" : roundNumber === 2 ? "二刷" : roundNumber === 3 ? "三刷" : `${roundNumber}刷`;
     const title = `${base}${stageLabel}`;
-    state.randomRounds[key] = { scope, order: shuffle(ids), pos: 0, roundNumber, title, createdAt: Date.now() };
+    state.randomRounds[key] = { id: `${key}:${roundNumber}:${Date.now()}`, scope, order: shuffle(ids), pos: 0, roundNumber, title, createdAt: Date.now(), advanceCounter: true };
     saveState();
     return resumeOrCreateRandom(typeFilter);
   }
@@ -763,7 +785,7 @@
     let ids = indicesForScope(scope, typeFilter);
     if (!ids.length) return false;
     const roundNumber = Math.max(completed + 1, 1);
-    state.randomRounds[key] = { scope, order: shuffle(ids), pos: 0, roundNumber, title, createdAt: Date.now() };
+    state.randomRounds[key] = { id: `${key}:custom:${roundNumber}:${Date.now()}`, scope, order: shuffle(ids), pos: 0, roundNumber, title, createdAt: Date.now(), advanceCounter: false };
     saveState();
     return resumeOrCreateRandom(typeFilter);
   }
@@ -1168,7 +1190,9 @@
     if (next < 0) return;
     if (next >= s.indices.length) {
       if (s.roundKey) {
-        state.randomCounters[s.roundKey] = Math.max(Number(state.randomCounters[s.roundKey]) || 0, s.roundNumber || 0);
+        if (s.advanceCounter !== false) {
+          state.randomCounters[s.roundKey] = Math.max(Number(state.randomCounters[s.roundKey]) || 0, s.roundNumber || 0);
+        }
         delete state.randomRounds[s.roundKey];
         saveState();
       }
@@ -1332,6 +1356,7 @@
                 <div><i>★★</i><b>${twoPass}<small>/${TOTAL}</small></b><span>达到二星</span></div>
                 <div><i>★★★</i><b>${star3}<small>/${TOTAL}</small></b><span>三星稳固</span></div>
               </div>
+              <div class="star-pool-row"><span>${ICON.shuffle}按星随机</span><div>${[0, 1, 2, 3].map(stars => `<button data-action="start-star-random" data-stars="${stars}"><b>${stars}星</b><small>${st.starCounts[stars]}题</small></button>`).join("")}</div></div>
             </section>
 
             ${exam ? `<section class="exam-plan-card ${exam.phase}">
@@ -1731,6 +1756,10 @@
     const typeName = s.typeFilter ? TYPE_LABELS[s.typeFilter] : "";
     const rows = [
       ["unseen", "跳过已练", "只出现尚未作答过的新题，已经做过的题自动跳过。"],
+      ["zero", "0星题", "未做、答错或掉到0星的题，适合重新打基础。"],
+      ["one", "1星题", "一刷会做但还不稳的题，适合二刷升星。"],
+      ["two", "2星题", "二刷能对的题，再答对一次即可升到三星。"],
+      ["three", "3星题", "已经三星稳固的题，可用于满分保持训练。"],
       ["under3", "未满三星", "只抽当前还不到三星的题；已经稳固的题暂时不重复。"],
       ["wrong", "只做错题", "跳过目前答对的题，只出现最近一次仍答错的题。"],
       ["all", "全部题目", "包含已做过的题，可随时重新练。"],
@@ -2345,6 +2374,14 @@
       ui.feedbackOpen = false;
       return render();
     }
+    if (action === "start-star-random") {
+      const stars = Number(actionEl.dataset.stars);
+      const scopeMap = { 0: "zero", 1: "one", 2: "two", 3: "three" };
+      const scope = scopeMap[stars];
+      if (!scope) return;
+      if (!startNewRandomRound(scope, null, `随机练习 · ${stars}星专练`)) toast(`${stars}星题池暂时没有题目`);
+      return;
+    }
     if (action === "close-practice-scope") {
       ui.scopeOpen = false;
       return render();
@@ -2352,7 +2389,7 @@
     if (action === "set-practice-scope") {
       const s = ui.session;
       const scope = actionEl.dataset.scope;
-      if (!s || !["sequence", "random", "type"].includes(s.mode) || !["unseen", "under3", "wrong", "all"].includes(scope)) return;
+      if (!s || !["sequence", "random", "type"].includes(s.mode) || !["unseen", "zero", "one", "two", "three", "under3", "wrong", "all"].includes(scope)) return;
       if (scope === s.scope) {
         ui.scopeOpen = false;
         return render();
